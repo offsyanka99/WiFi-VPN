@@ -4,7 +4,11 @@ All notable changes to WiFi VPN are recorded here. The app version is `versionNa
 
 ## [Unreleased]
 
-- **Toolchain:** Gradle **9.8.1** (security fixes for 9.8.0). Distribution checksum is pinned in the wrapper.
+## [1.4.14] — 2026-11-30
+
+- **Toolchain:** AGP **9.5.3** and Gradle **9.9.3** (wrapper jar regenerated, distribution checksum pinned in the wrapper)
+- **Dependencies:** lifecycle 2.11.1, DataStore preferences **1.3.0**; JVM tests run on Robolectric **4.18.1**
+- No user-visible behaviour or UI changes
 
 ## [1.4.13] — 2026-10-07
 

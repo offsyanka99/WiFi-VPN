@@ -1,6 +1,6 @@
 # WiFi VPN
 
-**Version 1.4.13**
+**Version 1.4.14**
 
 Android app that monitors **trusted Wi‑Fi networks** in the background and automatically controls a **WireGuard** tunnel:
 
@@ -38,20 +38,20 @@ Signed release APKs are published as **[GitHub Release assets](https://github.co
 | Version | Download |
 |---------|----------|
 | **Latest** | [Releases](https://github.com/offsyanka99/WiFi-VPN/releases/latest) |
+| **1.4.14** | [v1.4.14](https://github.com/offsyanka99/WiFi-VPN/releases/tag/v1.4.14) |
 | **1.4.13** | [v1.4.13](https://github.com/offsyanka99/WiFi-VPN/releases/tag/v1.4.13) |
 | **1.4.12** | [v1.4.12](https://github.com/offsyanka99/WiFi-VPN/releases/tag/v1.4.12) |
-| **1.4.10** | [v1.4.10](https://github.com/offsyanka99/WiFi-VPN/releases/tag/v1.4.10) |
 
 Install with:
 
 ```bash
 # After downloading the APK from the GitHub release page:
-adb install -r wifi-vpn-1.4.13-release.apk
+adb install -r wifi-vpn-1.4.14-release.apk
 ```
 
 ## Changelog
 
-Release history is in [CHANGELOG.md](CHANGELOG.md). The current app version is **1.4.13**.
+Release history is in [CHANGELOG.md](CHANGELOG.md). The current app version is **1.4.14**.
 
 ## Branches
 
@@ -60,7 +60,7 @@ Release history is in [CHANGELOG.md](CHANGELOG.md). The current app version is *
 | **`release/1.0`** | Stable **v1.0** release line (bugfixes only if needed) |
 | **`main`** | Ongoing development for future versions |
 
-Download tags currently published: `v1.4.10` / `v1.4.12` / `v1.4.13`. Older notes are in [CHANGELOG.md](CHANGELOG.md).
+Download tags currently published: `v1.4.12` / `v1.4.13` / `v1.4.14`. Older notes are in [CHANGELOG.md](CHANGELOG.md).
 
 ## Features
 
@@ -87,29 +87,39 @@ Download tags currently published: `v1.4.10` / `v1.4.12` / `v1.4.13`. Older note
 
 - Android 8.0+ (API 26)
 - A WireGuard server and a client config (`[Interface]` / `[Peer]`)
-- JDK 17, Android SDK **37** (`platforms;android-37.0`), Gradle **9.8.1** / AGP **9.4**
+- JDK 17, Android SDK **37** (`platforms;android-37.0`), Gradle **9.9.3** / AGP **9.5**
 
 ## Toolchain (this machine)
 
-Installed under the user home (no root required):
-
 | Component | Location |
 |-----------|----------|
-| JDK 17 (Temurin) | `~/.local/jdk/jdk-17` |
-| Android SDK | `~/Android/Sdk` |
-| Platform 37.0 / Build-Tools 36 / platform-tools | under SDK |
+| JDK 17 (Ubuntu OpenJDK, apt package) | `/usr/lib/jvm/java-17-openjdk-amd64` |
+| Android SDK: cmdline-tools, platform 37.0, Build-Tools 36.0.0, platform-tools | `~/Android/Sdk` |
 | `local.properties` | `sdk.dir=/home/yurik/Android/Sdk` |
+| `JAVA_HOME`, `ANDROID_HOME`, `PATH` (`adb`, `sdkmanager`, `aapt2`, `apksigner`) | end of `~/.bashrc` |
 
-Environment is appended to `~/.bashrc` (`JAVA_HOME`, `ANDROID_HOME`, `PATH`). Open a new terminal or `source ~/.bashrc`.
+Gradle only needs `local.properties`; the `~/.bashrc` exports put the SDK command-line tools on `PATH` in a new terminal. Gradle itself always comes from the wrapper — do not install a system Gradle.
+
+Reinstall the toolchain on a fresh machine:
+
+```bash
+sudo apt install -y openjdk-17-jdk-headless
+mkdir -p ~/Android/Sdk/cmdline-tools
+curl -sLO https://dl.google.com/android/repository/commandlinetools-linux-16111833_latest.zip
+unzip -q commandlinetools-linux-16111833_latest.zip -d /tmp/clt
+mv /tmp/clt/cmdline-tools ~/Android/Sdk/cmdline-tools/latest
+~/Android/Sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root="$HOME/Android/Sdk" \
+  "platforms;android-37.0" "build-tools;36.0.0" "platform-tools"
+echo "sdk.dir=$HOME/Android/Sdk" > local.properties
+```
 
 ### Build from CLI
 
 ```bash
-source ~/.bashrc
 cd /path/to/WiFi-VPN
 ./gradlew assembleDebug
 # APK: app/build/outputs/apk/debug/wifi-vpn-<version>-debug.apk
-adb install -r app/build/outputs/apk/debug/wifi-vpn-1.4.13-debug.apk
+adb install -r app/build/outputs/apk/debug/wifi-vpn-1.4.14-debug.apk
 ```
 
 ### Unit tests
@@ -130,18 +140,18 @@ Release builds use signing from `keystore.properties` (see `app/build.gradle.kts
 ./gradlew :app:assembleRelease
 
 # Output:
-#   app/build/outputs/apk/release/wifi-vpn-1.4.13-release.apk
+#   app/build/outputs/apk/release/wifi-vpn-1.4.14-release.apk
 
-adb install -r app/build/outputs/apk/release/wifi-vpn-1.4.13-release.apk
+adb install -r app/build/outputs/apk/release/wifi-vpn-1.4.14-release.apk
 
 # Publish to GitHub (example) — do not commit the APK:
-gh release create v1.4.13 \
-  app/build/outputs/apk/release/wifi-vpn-1.4.13-release.apk \
-  --title "1.4.13" \
+gh release create v1.4.14 \
+  app/build/outputs/apk/release/wifi-vpn-1.4.14-release.apk \
+  --title "1.4.14" \
   --notes "See CHANGELOG.md."
 ```
 
-Current release: **1.4.13** (`versionCode` 29). Build outputs under `app/build/` are gitignored. APKs are distributed via **GitHub Releases**, not the git tree.
+Current release: **1.4.14** (`versionCode` 30). Build outputs under `app/build/` are gitignored. APKs are distributed via **GitHub Releases**, not the git tree.
 
 ## Setup
 

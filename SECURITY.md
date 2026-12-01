@@ -8,8 +8,8 @@ Security fixes go into the current release line published on [GitHub Releases](h
 
 | Version | Supported |
 |---------|-----------|
-| 1.4.13 (latest) | Yes |
-| Older than 1.4.13 | No |
+| 1.4.14 (latest) | Yes |
+| Older than 1.4.14 | No |
 
 ## Reporting a vulnerability
 
