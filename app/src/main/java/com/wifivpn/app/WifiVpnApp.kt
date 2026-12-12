@@ -183,14 +183,28 @@ class WifiVpnApp : Application() {
             setShowBadge(true)
         }
         nm.createNotificationChannel(alerts)
+
+        // Separate from [ALERTS_CHANNEL_ID]: that channel is already created at
+        // IMPORTANCE_DEFAULT on installed apps, and Android will not raise it.
+        val vpnFailure = NotificationChannel(
+            VPN_FAILURE_CHANNEL_ID,
+            getString(R.string.notification_channel_vpn_failure_name),
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = getString(R.string.notification_channel_vpn_failure_desc)
+            setShowBadge(true)
+        }
+        nm.createNotificationChannel(vpnFailure)
     }
 
     companion object {
         private const val TAG = "WifiVpnApp"
         const val NOTIFICATION_CHANNEL_ID = "wifi_vpn_monitor"
         const val ALERTS_CHANNEL_ID = "wifi_vpn_alerts"
+        const val VPN_FAILURE_CHANNEL_ID = "wifi_vpn_vpn_failure"
         const val NOTIFICATION_ID = 1001
         const val PERMISSION_ALERT_NOTIFICATION_ID = 1002
+        const val VPN_FAILURE_NOTIFICATION_ID = 1003
 
         lateinit var instance: WifiVpnApp
             private set

@@ -4,6 +4,17 @@ All notable changes to WiFi VPN are recorded here. The app version is `versionNa
 
 ## [Unreleased]
 
+## [1.5.0] — 2026-12-12
+
+- **Toolchain:** Gradle **9.9.4** (security fixes on the 9.9 line). Distribution checksum stays pinned in the wrapper.
+- **Logcat:** bringing the tunnel up logs how many apps are excluded. Package names are logged only when debug logging for `WireGuardManager` is enabled.
+- **VPN down:** when connection retries give up, a high-priority notification says traffic is not protected and offers VPN settings. If **Always-on VPN** and **Block connections without VPN** are already on, it says connections stay blocked. Configuration shows whether those two settings are on, and the weekly check reports them when they are readable and off. Retry count and delay are unchanged.
+- **About:** the dialog notes that diagnostic logging is off until you turn it on, that network names and the VPN server host are stored as codes, and that the log file is not encrypted.
+- **Configuration:** excluded-app names are looked up off the main thread.
+- **Keystore:** a new config key uses StrongBox when the device has one, and falls back otherwise. An existing key is not replaced. The key stays usable while the screen is locked, so monitoring can still read the config then.
+- **Supply chain:** checksums for `com.wireguard.android:tunnel` are pinned in `gradle/verification-metadata.xml`. Other components are not pinned. Signature verification, an SBOM, and CodeQL are not enabled.
+- **VPN stats:** tunnel counters are read off the caller thread. Overlapping polls no longer hold a lock during that read. Samples closer than 200 ms still reuse the previous rate.
+
 ## [1.4.14] — 2026-11-30
 
 - **Toolchain:** AGP **9.5.3** and Gradle **9.9.3** (wrapper jar regenerated, distribution checksum pinned in the wrapper)

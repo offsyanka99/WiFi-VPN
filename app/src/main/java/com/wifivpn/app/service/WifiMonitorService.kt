@@ -1,6 +1,7 @@
 package com.wifivpn.app.service
 
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -19,6 +20,7 @@ import com.wifivpn.app.log.DiagnosticSupport
 import com.wifivpn.app.log.LogRedactor
 import com.wifivpn.app.network.LocalNetwork
 import com.wifivpn.app.network.WifiConnectivityMonitor
+import com.wifivpn.app.permission.AlwaysOnVpn
 import com.wifivpn.app.permission.BackgroundLocation
 import com.wifivpn.app.tile.MonitorTileService
 import com.wifivpn.app.util.InternalIntentAuth
@@ -288,6 +290,7 @@ class WifiMonitorService : LifecycleService() {
             }
             _uiState.value = _uiState.value.copy(vpnActive = false, message = msg)
             updateNotification(msg)
+            cancelVpnFailureAlert()
             stopStatsPolling()
             notifyUiSurfaces()
         } else {
@@ -515,6 +518,9 @@ class WifiMonitorService : LifecycleService() {
      * If the server is down, each attempt waits for a handshake, then tears down and retries.
      */
     private suspend fun bringVpnUpWithRetry(snap: WifiConnectivityMonitor.WifiSnapshot) {
+        // A new attempt replaces a previous "gave up" warning. The warning is posted
+        // again only if this attempt also ends with the tunnel down.
+        cancelVpnFailureAlert()
         val config = app.configRepository.getWireGuardConfig()
         if (config.isBlank()) {
             val msg = getString(R.string.msg_config_empty)
@@ -534,6 +540,7 @@ class WifiMonitorService : LifecycleService() {
             val msg = successMessage(snap)
             _uiState.value = _uiState.value.copy(vpnActive = true, message = msg)
             updateNotification(msg)
+            cancelVpnFailureAlert()
             startStatsPolling()
             notifyUiSurfaces()
             app.diagnosticLogger.i(
@@ -602,6 +609,7 @@ class WifiMonitorService : LifecycleService() {
                     val msg = successMessage(snap)
                     _uiState.value = _uiState.value.copy(vpnActive = true, message = msg)
                     updateNotification(msg)
+                    cancelVpnFailureAlert()
                     startStatsPolling()
                     notifyUiSurfaces()
                     Log.i(TAG, "VPN up with handshake on attempt $attempt")
@@ -686,6 +694,7 @@ class WifiMonitorService : LifecycleService() {
         }
         _uiState.value = _uiState.value.copy(vpnActive = false, message = finalMsg)
         updateNotification(finalMsg)
+        postVpnFailureAlert(finalMsg)
         stopStatsPolling()
         notifyUiSurfaces()
         Log.e(TAG, finalMsg)
@@ -707,7 +716,7 @@ class WifiMonitorService : LifecycleService() {
     /**
      * True when the newest peer handshake is present and younger than the dead threshold.
      */
-    private fun hasLivePeerHandshake(): Boolean {
+    private suspend fun hasLivePeerHandshake(): Boolean {
         val stats = app.wireGuardManager.transferStats.value
             ?: app.wireGuardManager.refreshTransferStats()
         return hasLivePeerHandshake(stats)
@@ -868,6 +877,7 @@ class WifiMonitorService : LifecycleService() {
             message = stoppedMsg
         )
         updateNotification(stoppedMsg)
+        cancelVpnFailureAlert()
         notifyUiSurfaces()
         Log.i(TAG, "Monitoring stopped")
         app.diagnosticLogger.i(
@@ -1023,6 +1033,77 @@ class WifiMonitorService : LifecycleService() {
         return true
     }
 
+    /**
+     * High-priority alert, separate from the ongoing monitor notification.
+     * The monitor channel is low-importance and [updateNotification] does not wake the user.
+     * A new channel is required: the existing alerts channel was created at default
+     * importance, and Android will not raise a channel that already exists.
+     *
+     * Cleared when a new attempt starts, the tunnel comes up, the network is trusted,
+     * or monitoring stops. Not cleared from [onDestroy]: the warning should outlive
+     * the process.
+     *
+     * [VPN_FAILURE_CONTENT_REQUEST] is not 0, 1, or 2. Those PendingIntents belong to
+     * the ongoing notification and the Quick Settings tile. PendingIntent identity
+     * ignores extras, so reusing a code would let a tile tap rewrite this notification.
+     */
+    private fun postVpnFailureAlert(detail: String) {
+        val blocked = AlwaysOnVpn.read(this).blocksTrafficWithoutVpn
+        val openApp = PendingIntent.getActivity(
+            this,
+            VPN_FAILURE_CONTENT_REQUEST,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val vpnSettings = PendingIntent.getActivity(
+            this,
+            VPN_FAILURE_SETTINGS_REQUEST,
+            AlwaysOnVpn.settingsIntent().addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val body = getString(
+            if (blocked) {
+                R.string.notification_vpn_gave_up_body_blocked
+            } else {
+                R.string.notification_vpn_gave_up_body
+            },
+            detail
+        )
+        val notification = NotificationCompat.Builder(this, WifiVpnApp.VPN_FAILURE_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(
+                getString(
+                    if (blocked) {
+                        R.string.notification_vpn_gave_up_title_blocked
+                    } else {
+                        R.string.notification_vpn_gave_up_title
+                    }
+                )
+            )
+            .setContentText(detail)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setContentIntent(openApp)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_ERROR)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .addAction(0, getString(R.string.btn_open_vpn_settings), vpnSettings)
+            .build()
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.notify(WifiVpnApp.VPN_FAILURE_NOTIFICATION_ID, notification)
+        app.diagnosticLogger.w(
+            CAT_VPN,
+            "vpn failure alert posted lockdown=${if (blocked) "on" else "off"}"
+        )
+    }
+
+    private fun cancelVpnFailureAlert() {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.cancel(WifiVpnApp.VPN_FAILURE_NOTIFICATION_ID)
+    }
+
     /** Last posted notification text — skip identical updates (less binder noise). */
     private var lastNotificationContent: String? = null
 
@@ -1113,6 +1194,13 @@ class WifiMonitorService : LifecycleService() {
         /** Restored after app update (MY_PACKAGE_REPLACED) when monitoring was on. */
         const val SOURCE_UPDATE = "update"
         const val SOURCE_UNKNOWN = "unknown"
+
+        /**
+         * Distinct from the ongoing notification (0, 1) and the Quick Settings tile (0, 1, 2).
+         * Widget open uses 10.
+         */
+        private const val VPN_FAILURE_CONTENT_REQUEST = 1003
+        private const val VPN_FAILURE_SETTINGS_REQUEST = 1004
 
         /** Poll interval while waiting for a redacted/unknown SSID to become readable. */
         private const val SSID_RESOLVE_POLL_MS = 1_000L

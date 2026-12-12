@@ -24,7 +24,7 @@
     <string name="vpn_peer_unreachable">Peer unreachable, last handshake %1$d min ago</string>
     <string name="vpn_peer_unreachable_never">Peer unreachable, no handshake yet</string>
     <string name="label_vpn_retry">VPN connection retries</string>
-    <string name="vpn_retry_help">How many times to try connecting the VPN when not on trusted Wi‑Fi, and how long to wait between attempts.</string>
+    <string name="vpn_retry_help">How many times to try connecting the VPN when not on trusted Wi‑Fi, and how long to wait between attempts.\n\nWhile those attempts run, and after they stop, other apps can still use the network. See Block connections without VPN.</string>
     <string name="label_vpn_retry_attempts">Retry attempts</string>
     <string name="label_vpn_retry_delay">Wait between attempts</string>
     <string name="vpn_retry_delay_value">%1$d s</string>
@@ -41,6 +41,21 @@
     <string name="perm_issue_vpn">VPN permission</string>
     <string name="perm_issue_local_network">Nearby devices (needed to reach a VPN server on a local network address)</string>
     <string name="perm_issue_battery">Battery optimization exemption (background usage)</string>
+    <string name="perm_issue_lockdown">Always-on VPN and Block connections without VPN (traffic stays open while the tunnel is down)</string>
+    <string name="label_block_without_vpn">Block connections without VPN</string>
+    <string name="block_without_vpn_help">Android lets other apps use the network whenever this VPN is down — during connection retries, and after they give up.\n\nTo stop that, open system VPN settings and turn on both of these for WiFi VPN:\n\n• Always-on VPN\n• Block connections without VPN\n\nWith both on, apps cannot send traffic while the tunnel is down. The app cannot change these settings itself.</string>
+    <string name="block_without_vpn_state_known">Always-on VPN — %1$s\nBlock connections without VPN — %2$s</string>
+    <string name="block_without_vpn_state_unknown">This device does not tell the app whether these are on. Open VPN settings and turn both on for WiFi VPN.</string>
+    <string name="setting_on">On</string>
+    <string name="setting_off">Off</string>
+    <string name="btn_open_vpn_settings">Open VPN settings</string>
+    <string name="msg_vpn_settings_open_failed">Could not open VPN settings</string>
+    <string name="notification_channel_vpn_failure_name">VPN down</string>
+    <string name="notification_channel_vpn_failure_desc">Warns when the VPN stops connecting and traffic is not protected</string>
+    <string name="notification_vpn_gave_up_title">VPN is off — traffic is not protected</string>
+    <string name="notification_vpn_gave_up_body">%1$s\n\nTraffic can still leave the device. In VPN settings, turn on Always-on VPN and Block connections without VPN for WiFi VPN.</string>
+    <string name="notification_vpn_gave_up_title_blocked">VPN is off — connections are blocked</string>
+    <string name="notification_vpn_gave_up_body_blocked">%1$s\n\nAlways-on VPN is blocking connections until the tunnel is up.</string>
 
     <string name="status_wifi_trusted">Wi‑Fi: trusted (%1$s)</string>
     <string name="status_wifi_other">Wi‑Fi: other network (%1$s)</string>
@@ -152,6 +167,7 @@
     <string name="about_link">About</string>
     <string name="about_version">Version %1$s</string>
     <string name="about_year">2026</string>
+    <string name="about_privacy">Diagnostic logging is off until you turn it on. Network names and the VPN server host are stored as codes. The log file is not encrypted.</string>
     <string name="about_email">hummersoft@mailbox.org</string>
     <string name="about_close">Close</string>
     <string name="label_diagnostic_log">Diagnostic log</string>

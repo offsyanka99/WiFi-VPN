@@ -68,6 +68,11 @@ object PermissionStatusChecker {
             issues += context.getString(R.string.perm_issue_battery)
         }
 
+        val lockdown = AlwaysOnVpn.read(context)
+        if (lockdown.readable && !lockdown.blocksTrafficWithoutVpn) {
+            issues += context.getString(R.string.perm_issue_lockdown)
+        }
+
         return issues
     }
 }

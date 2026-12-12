@@ -25,6 +25,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.StringReader
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Thin wrapper around the WireGuard tunnel library (userspace Go backend).
@@ -59,10 +60,12 @@ class WireGuardManager(private val context: Context) {
     private val _transferStats = MutableStateFlow<TunnelTransferStats?>(null)
     val transferStats: StateFlow<TunnelTransferStats?> = _transferStats.asStateFlow()
 
-    /** Previous sample for rate calculation (elapsedRealtime). */
-    private var lastSampleElapsedMs: Long = 0L
-    private var lastRxBytes: Long = 0L
-    private var lastTxBytes: Long = 0L
+    /** Bumped by [clearTransferStats] so an in-flight read cannot republish stale counters. */
+    private val statsGeneration = AtomicLong(0)
+    private val statsPublishLock = Any()
+
+    /** Previous sample for rate calculation (elapsedRealtime). Guarded by [statsPublishLock]. */
+    private var transferPrevious: TransferSample.Previous? = null
 
     private fun publishState(newState: Tunnel.State) {
         _stateFlow.value = newState
@@ -74,68 +77,74 @@ class WireGuardManager(private val context: Context) {
     /**
      * Reads WireGuard statistics for the active tunnel and publishes [transferStats].
      * Returns null when the tunnel is down or the backend call fails.
-     * Safe to call from the service poller and the main UI; concurrent samples closer
-     * than ~200ms reuse the previous rate so dual pollers do not spike B/s values.
+     *
+     * The backend read runs on [Dispatchers.IO] and does not hold a lock, so the UI
+     * poller and the service poller do not block a dispatcher thread on each other.
+     * Samples closer than 200 ms reuse the previous rate so the two pollers do not
+     * spike B/s values. A [clearTransferStats] that happens during the read wins.
      */
-    @Synchronized
-    fun refreshTransferStats(): TunnelTransferStats? {
+    suspend fun refreshTransferStats(): TunnelTransferStats? {
         if (!isUp) {
             clearTransferStats()
             return null
         }
-        return try {
-            val stats = backend.getStatistics(tunnel)
-            val nowElapsed = SystemClock.elapsedRealtime()
-            val rx = stats.totalRx().coerceAtLeast(0L)
-            val tx = stats.totalTx().coerceAtLeast(0L)
-
-            var rxRate = _transferStats.value?.rxRateBps ?: 0.0
-            var txRate = _transferStats.value?.txRateBps ?: 0.0
-            if (lastSampleElapsedMs > 0L) {
-                val dtSec = (nowElapsed - lastSampleElapsedMs) / 1000.0
-                // Ignore near-simultaneous samples from UI + service pollers.
-                if (dtSec >= 0.2) {
-                    rxRate = (rx - lastRxBytes).coerceAtLeast(0L) / dtSec
-                    txRate = (tx - lastTxBytes).coerceAtLeast(0L) / dtSec
-                    lastSampleElapsedMs = nowElapsed
-                    lastRxBytes = rx
-                    lastTxBytes = tx
+        val generation = statsGeneration.get()
+        val sample = withContext(Dispatchers.IO) {
+            try {
+                val stats = backend.getStatistics(tunnel)
+                var latestHandshake = 0L
+                for (key in stats.peers()) {
+                    val peer = stats.peer(key) ?: continue
+                    val hs = peer.latestHandshakeEpochMillis()
+                    if (hs > latestHandshake) latestHandshake = hs
                 }
-            } else {
-                lastSampleElapsedMs = nowElapsed
-                lastRxBytes = rx
-                lastTxBytes = tx
+                BackendSample(
+                    rxBytes = stats.totalRx(),
+                    txBytes = stats.totalTx(),
+                    latestHandshakeEpochMillis = latestHandshake
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "getStatistics failed: ${e.message}")
+                null
             }
+        } ?: return null
+        return publishSample(generation, sample)
+    }
 
-            var latestHandshake = 0L
-            for (key in stats.peers()) {
-                val peer = stats.peer(key) ?: continue
-                val hs = peer.latestHandshakeEpochMillis()
-                if (hs > latestHandshake) latestHandshake = hs
-            }
-
+    private fun publishSample(generation: Long, sample: BackendSample): TunnelTransferStats? {
+        synchronized(statsPublishLock) {
+            if (!isUp || statsGeneration.get() != generation) return null
+            val held = _transferStats.value
+            val next = TransferSample.advance(
+                previous = transferPrevious,
+                nowElapsedMs = SystemClock.elapsedRealtime(),
+                rxBytes = sample.rxBytes,
+                txBytes = sample.txBytes,
+                heldRxRate = held?.rxRateBps ?: 0.0,
+                heldTxRate = held?.txRateBps ?: 0.0
+            )
+            transferPrevious = next.previous
             val snap = TunnelTransferStats(
-                rxBytes = rx,
-                txBytes = tx,
-                rxRateBps = rxRate,
-                txRateBps = txRate,
-                latestHandshakeEpochMillis = latestHandshake
+                rxBytes = sample.rxBytes.coerceAtLeast(0L),
+                txBytes = sample.txBytes.coerceAtLeast(0L),
+                rxRateBps = next.rxRateBps,
+                txRateBps = next.txRateBps,
+                latestHandshakeEpochMillis = sample.latestHandshakeEpochMillis
             )
             _transferStats.value = snap
-            snap
-        } catch (e: Exception) {
-            Log.w(TAG, "getStatistics failed: ${e.message}")
-            null
+            return snap
         }
     }
 
-    @Synchronized
     fun clearTransferStats() {
-        lastSampleElapsedMs = 0L
-        lastRxBytes = 0L
-        lastTxBytes = 0L
-        if (_transferStats.value != null) {
-            _transferStats.value = null
+        synchronized(statsPublishLock) {
+            statsGeneration.incrementAndGet()
+            transferPrevious = null
+            if (_transferStats.value != null) {
+                _transferStats.value = null
+            }
         }
     }
 
@@ -197,10 +206,11 @@ class WireGuardManager(private val context: Context) {
                 if (prepareVpnPermission() != null) {
                     throw VpnPermissionMissingException()
                 }
-                Log.i(
-                    TAG,
-                    "Bringing tunnel UP; excluded=${config.`interface`.excludedApplications}"
-                )
+                val excluded = config.`interface`.excludedApplications
+                Log.i(TAG, "Bringing tunnel UP; excluded=${excluded.size}")
+                if (Log.isLoggable(TAG, Log.DEBUG)) {
+                    Log.d(TAG, "Excluded packages=$excluded")
+                }
                 diagnosticLogger()?.i(
                     CAT_TUNNEL,
                     "bringing UP excluded=${config.`interface`.excludedApplications.size} " +
@@ -279,6 +289,12 @@ class WireGuardManager(private val context: Context) {
     /** Thrown when the user has not granted (or has revoked) the VPN consent dialog. */
     class VpnPermissionMissingException :
         IllegalStateException("VPN permission not granted")
+
+    private data class BackendSample(
+        val rxBytes: Long,
+        val txBytes: Long,
+        val latestHandshakeEpochMillis: Long
+    )
 
     companion object {
         private const val TAG = "WireGuardManager"

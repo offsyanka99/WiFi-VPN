@@ -28,6 +28,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.wifivpn.app.configuration.BackgroundSettingsHelper
 import com.wifivpn.app.configuration.DiagnosticLogHelper
+import com.wifivpn.app.configuration.ExcludedAppLabels
 import com.wifivpn.app.data.ConfigRepository
 import com.wifivpn.app.data.SecureConfigStore
 import com.wifivpn.app.databinding.ActivityConfigurationBinding
@@ -36,13 +37,16 @@ import com.wifivpn.app.log.DiagnosticSupport
 import com.wifivpn.app.log.LogRedactor
 import com.wifivpn.app.network.LocalNetwork
 import com.wifivpn.app.network.WifiConnectivityMonitor
+import com.wifivpn.app.permission.AlwaysOnVpn
 import com.wifivpn.app.permission.BackgroundLocation
 import com.wifivpn.app.tile.MonitorTileService
 import com.wifivpn.app.util.AppInfo
 import com.wifivpn.app.widget.StatusWidgets
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -61,6 +65,7 @@ class ConfigurationActivity : AppCompatActivity() {
 
     private lateinit var backgroundSettings: BackgroundSettingsHelper
     private lateinit var diagnosticLog: DiagnosticLogHelper
+    private var excludedAppsJob: Job? = null
 
     private val openConfigLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -160,6 +165,7 @@ class ConfigurationActivity : AppCompatActivity() {
             startActivity(Intent(this, ExcludeAppsActivity::class.java))
         }
         binding.btnVpnPermission.setOnClickListener { requestVpnPermission() }
+        binding.btnOpenVpnSettings.setOnClickListener { openVpnSettings() }
         binding.btnRetryAttemptsMinus.setOnClickListener {
             adjustRetryAttempts(-1)
         }
@@ -273,6 +279,7 @@ class ConfigurationActivity : AppCompatActivity() {
         }
 
         updateVpnPermissionButton()
+        refreshBlockWithoutVpn()
         backgroundSettings.refreshAll()
         refreshBackgroundLocationSwitch()
         renderRetryUi()
@@ -319,6 +326,7 @@ class ConfigurationActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateVpnPermissionButton()
+        refreshBlockWithoutVpn()
         backgroundSettings.refreshAll()
         // The user may have changed it in system settings while we were paused.
         refreshBackgroundLocationSwitch()
@@ -567,8 +575,12 @@ class ConfigurationActivity : AppCompatActivity() {
         }
     }
 
-    /** Count + friendly app names only (no package names). */
+    /**
+     * Count + friendly app names only (no package names).
+     * PackageManager lookups run on [Dispatchers.IO]. A newer list cancels the previous lookup.
+     */
     private fun renderExcludedApps(packages: Set<String>) {
+        excludedAppsJob?.cancel()
         if (packages.isEmpty()) {
             binding.excludedAppsSummary.text = getString(R.string.excluded_none)
             binding.excludedAppsList.visibility = View.GONE
@@ -578,14 +590,19 @@ class ConfigurationActivity : AppCompatActivity() {
 
         binding.excludedAppsSummary.text = getString(R.string.excluded_count, packages.size)
         val pm = packageManager
-        val labels = packages.map { pkg ->
-            runCatching {
-                val info = pm.getApplicationInfo(pkg, 0)
-                pm.getApplicationLabel(info).toString()
-            }.getOrDefault(pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() })
-        }.sortedBy { it.lowercase() }
-        binding.excludedAppsList.text = labels.joinToString("\n")
-        binding.excludedAppsList.visibility = View.VISIBLE
+        excludedAppsJob = lifecycleScope.launch {
+            val labels = withContext(Dispatchers.IO) {
+                ExcludedAppLabels.resolve(packages) { pkg ->
+                    runCatching {
+                        val info = pm.getApplicationInfo(pkg, 0)
+                        pm.getApplicationLabel(info).toString()
+                    }.getOrNull()
+                }
+            }
+            if (!isActive) return@launch
+            binding.excludedAppsList.text = labels.joinToString("\n")
+            binding.excludedAppsList.visibility = View.VISIBLE
+        }
     }
 
     private fun onAutoStartToggled(isChecked: Boolean) {
@@ -668,6 +685,31 @@ class ConfigurationActivity : AppCompatActivity() {
         }
     }
 
+    private fun refreshBlockWithoutVpn() {
+        val status = AlwaysOnVpn.read(this)
+        binding.blockWithoutVpnState.text = if (status.readable) {
+            getString(
+                R.string.block_without_vpn_state_known,
+                getString(if (status.alwaysOnForThisApp) R.string.setting_on else R.string.setting_off),
+                getString(
+                    if (status.blockConnectionsWithoutVpn) R.string.setting_on else R.string.setting_off
+                )
+            )
+        } else {
+            getString(R.string.block_without_vpn_state_unknown)
+        }
+    }
+
+    private fun openVpnSettings() {
+        logConfig("always_on_vpn user opened system VPN settings")
+        try {
+            startActivity(AlwaysOnVpn.settingsIntent())
+        } catch (e: ActivityNotFoundException) {
+            Log.w(TAG, "VPN settings screen unavailable", e)
+            toast(getString(R.string.msg_vpn_settings_open_failed))
+        }
+    }
+
     private fun logConfig(message: String) {
         app.diagnosticLogger.i(CAT_CONFIG, message)
     }
@@ -685,6 +727,12 @@ class ConfigurationActivity : AppCompatActivity() {
         }
         binding.infoVpnRetry.setOnClickListener {
             showInfoDialog(R.string.label_vpn_retry, getString(R.string.vpn_retry_help))
+        }
+        binding.infoBlockWithoutVpn.setOnClickListener {
+            showInfoDialog(
+                R.string.label_block_without_vpn,
+                getString(R.string.block_without_vpn_help)
+            )
         }
         binding.infoDiagnosticLog.setOnClickListener {
             showInfoDialog(R.string.label_diagnostic_log, getString(R.string.diagnostic_log_help))

@@ -52,4 +52,14 @@
         android:text="@string/about_year"
         android:textAppearance="?attr/textAppearanceBodyMedium"
         android:textColor="@color/status_off" />
+
+    <TextView
+        android:id="@+id/aboutPrivacy"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:gravity="center"
+        android:text="@string/about_privacy"
+        android:textAppearance="?attr/textAppearanceBodySmall"
+        android:textColor="@color/status_off" />
 </LinearLayout>

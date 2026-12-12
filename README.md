@@ -1,6 +1,6 @@
 # WiFi VPN
 
-**Version 1.4.14**
+**Version 1.5.0**
 
 Android app that monitors **trusted Wi‑Fi networks** in the background and automatically controls a **WireGuard** tunnel:
 
@@ -22,8 +22,8 @@ Built with **Kotlin + Jetpack** (AGP 9 built-in Kotlin, Foreground Service, Conn
 | ![Home-screen widgets — 2×2 status and 4×1 bar](docs/screenshots/widgets-1.4.4.png) |
 
 - **Main** — status card (monitoring, Wi‑Fi, VPN), VPN transfer stats while the tunnel is on, and start/stop control  
-- **Configuration** — WireGuard config, trusted networks, exclusions, retries, permissions, and diagnostic log (section **(i)** help)  
-- **About** — app name, version, contact email, and year  
+- **Configuration** — WireGuard config, trusted networks, exclusions, retries, Always-on VPN / block connections without VPN, permissions, and diagnostic log (section **(i)** help)  
+- **About** — app name, version, contact email, year, and a short note on the diagnostic log  
 - **Widgets** — 2×2 status card and 4×1 compact bar (tunnel name + **Monitoring: ON/OFF**, then **VPN: ON/OFF**, session totals + handshake age when VPN is on, Start/Stop)  
 
 
@@ -38,20 +38,20 @@ Signed release APKs are published as **[GitHub Release assets](https://github.co
 | Version | Download |
 |---------|----------|
 | **Latest** | [Releases](https://github.com/offsyanka99/WiFi-VPN/releases/latest) |
+| **1.5.0** | [v1.5.0](https://github.com/offsyanka99/WiFi-VPN/releases/tag/v1.5.0) |
 | **1.4.14** | [v1.4.14](https://github.com/offsyanka99/WiFi-VPN/releases/tag/v1.4.14) |
 | **1.4.13** | [v1.4.13](https://github.com/offsyanka99/WiFi-VPN/releases/tag/v1.4.13) |
-| **1.4.12** | [v1.4.12](https://github.com/offsyanka99/WiFi-VPN/releases/tag/v1.4.12) |
 
 Install with:
 
 ```bash
 # After downloading the APK from the GitHub release page:
-adb install -r wifi-vpn-1.4.14-release.apk
+adb install -r wifi-vpn-1.5.0-release.apk
 ```
 
 ## Changelog
 
-Release history is in [CHANGELOG.md](CHANGELOG.md). The current app version is **1.4.14**.
+Release history is in [CHANGELOG.md](CHANGELOG.md). The current app version is **1.5.0**.
 
 ## Branches
 
@@ -60,11 +60,11 @@ Release history is in [CHANGELOG.md](CHANGELOG.md). The current app version is *
 | **`release/1.0`** | Stable **v1.0** release line (bugfixes only if needed) |
 | **`main`** | Ongoing development for future versions |
 
-Download tags currently published: `v1.4.12` / `v1.4.13` / `v1.4.14`. Older notes are in [CHANGELOG.md](CHANGELOG.md).
+Download tags currently published: `v1.4.13` / `v1.4.14` / `v1.5.0`. Older notes are in [CHANGELOG.md](CHANGELOG.md).
 
 ## Features
 
-- **Configuration** page for WireGuard config, trusted networks, app exclusions, VPN retries, VPN permission, battery optimization, unused-app setting, auto-start, location all the time, and diagnostic log
+- **Configuration** page for WireGuard config, trusted networks, app exclusions, VPN retries, VPN permission, Always-on VPN and block connections without VPN, battery optimization, unused-app setting, auto-start, location all the time, and diagnostic log
 - **Trusted Wi‑Fi list** — add SSIDs manually or from the current network; VPN turns off only on those networks
 - **Foreground service** with a persistent status notification while monitoring
 - **WireGuard** tunnel via the userspace Go backend (`GoBackend$VpnService`)
@@ -87,7 +87,7 @@ Download tags currently published: `v1.4.12` / `v1.4.13` / `v1.4.14`. Older note
 
 - Android 8.0+ (API 26)
 - A WireGuard server and a client config (`[Interface]` / `[Peer]`)
-- JDK 17, Android SDK **37** (`platforms;android-37.0`), Gradle **9.9.3** / AGP **9.5**
+- JDK 17, Android SDK **37** (`platforms;android-37.0`), Gradle **9.9.4** / AGP **9.5.3**
 
 ## Toolchain (this machine)
 
@@ -119,14 +119,14 @@ echo "sdk.dir=$HOME/Android/Sdk" > local.properties
 cd /path/to/WiFi-VPN
 ./gradlew assembleDebug
 # APK: app/build/outputs/apk/debug/wifi-vpn-<version>-debug.apk
-adb install -r app/build/outputs/apk/debug/wifi-vpn-1.4.14-debug.apk
+adb install -r app/build/outputs/apk/debug/wifi-vpn-1.5.0-debug.apk
 ```
 
 ### Unit tests
 
-JVM unit tests (JUnit 4 + Robolectric) cover config helpers, SSID normalization,
-policy snapshot equality, transfer formatting, intent auth, and WireGuard error
-classification:
+JVM unit tests (JUnit 4 + Robolectric) cover config helpers, the keystore key spec,
+SSID normalization, policy snapshot equality, transfer formatting and rate sampling,
+intent auth, and WireGuard error classification:
 
 ```bash
 ./gradlew :app:testDebugUnitTest
@@ -135,23 +135,25 @@ classification:
 
 Release builds use signing from `keystore.properties` (see `app/build.gradle.kts`). Keystore files and that properties file are gitignored.
 
+`gradle/verification-metadata.xml` checksums `com.wireguard.android:tunnel` (the userspace backend). Other Gradle components are not pinned yet.
+
 ```bash
 # Signed release APK (requires keystore.properties + keystore file)
 ./gradlew :app:assembleRelease
 
 # Output:
-#   app/build/outputs/apk/release/wifi-vpn-1.4.14-release.apk
+#   app/build/outputs/apk/release/wifi-vpn-1.5.0-release.apk
 
-adb install -r app/build/outputs/apk/release/wifi-vpn-1.4.14-release.apk
+adb install -r app/build/outputs/apk/release/wifi-vpn-1.5.0-release.apk
 
 # Publish to GitHub (example) — do not commit the APK:
-gh release create v1.4.14 \
-  app/build/outputs/apk/release/wifi-vpn-1.4.14-release.apk \
-  --title "1.4.14" \
+gh release create v1.5.0 \
+  app/build/outputs/apk/release/wifi-vpn-1.5.0-release.apk \
+  --title "1.5.0" \
   --notes "See CHANGELOG.md."
 ```
 
-Current release: **1.4.14** (`versionCode` 30). Build outputs under `app/build/` are gitignored. APKs are distributed via **GitHub Releases**, not the git tree.
+Current release: **1.5.0** (`versionCode` 31). Build outputs under `app/build/` are gitignored. APKs are distributed via **GitHub Releases**, not the git tree.
 
 ## Setup
 
@@ -199,7 +201,7 @@ Policy (see `WifiMonitorService`):
 - Connected to a **trusted** SSID → VPN off  
 - Any other Wi‑Fi, or no Wi‑Fi → VPN on  
 
-WireGuard uses the official userspace Go backend (`GoBackend$VpnService`). Preferences (trusted SSIDs, exclusions, auto-start, monitoring flag, retries) live in **DataStore**; WireGuard private keys use **Keystore-backed** encrypted prefs.
+WireGuard uses the official userspace Go backend (`GoBackend$VpnService`). Preferences (trusted SSIDs, exclusions, auto-start, monitoring flag, retries) live in **DataStore**; WireGuard private keys use **Keystore-backed** encrypted prefs. A new key is StrongBox-backed when the device has one. The key stays usable while the screen is locked, so a restarted monitor can still read the config.
 
 SSID detection notes:
 
@@ -234,7 +236,7 @@ SSID detection notes:
 - SSID reading often needs **location services enabled** on the device, not only the runtime permission.
 - Test by leaving a trusted home Wi‑Fi (or turning Wi‑Fi off on mobile data) and watching the notification switch to “Other Wi‑Fi — VPN active” or “No Wi‑Fi — VPN active”.
 - Changes to excluded apps apply the **next** time the tunnel starts.
-- Diagnostic log does not include WireGuard private keys or full tunnel config; network names, access point addresses and the VPN server host appear only as per-device codes.
+- Diagnostic logging is off until you turn it on. The log does not include WireGuard private keys or the full tunnel config. Network names, access point addresses and the VPN server host appear only as per-device codes. The log file is not encrypted.
 - Location is used only to read the Wi‑Fi name. Your position is never stored, logged or sent.
 
 ## License

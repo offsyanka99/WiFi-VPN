@@ -387,6 +387,50 @@
                 android:layout_marginTop="16dp"
                 android:text="@string/btn_request_vpn" />
 
+            <!-- 5b. Always-on VPN + block connections without VPN -->
+            <com.google.android.material.card.MaterialCardView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                app:cardElevation="1dp"
+                app:cardUseCompatPadding="true">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <TextView
+                        android:id="@+id/infoBlockWithoutVpn"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:background="?attr/selectableItemBackground"
+                        android:clickable="true"
+                        android:drawablePadding="2dp"
+                        app:drawableEndCompat="@drawable/ic_info"
+                        app:drawableTint="@color/status_off"
+                        android:focusable="true"
+                        android:text="@string/label_block_without_vpn"
+                        android:textAppearance="?attr/textAppearanceTitleSmall" />
+
+                    <TextView
+                        android:id="@+id/blockWithoutVpnState"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:textAppearance="?attr/textAppearanceBodyMedium" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnOpenVpnSettings"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:text="@string/btn_open_vpn_settings" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
             <!-- 5. Battery optimization (allow background) -->
             <com.google.android.material.card.MaterialCardView
                 android:layout_width="match_parent"

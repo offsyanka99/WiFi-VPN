@@ -2,6 +2,7 @@ package com.wifivpn.app.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.security.keystore.KeyPermanentlyInvalidatedException
@@ -164,24 +165,47 @@ class SecureConfigStore(context: Context) {
         }
     }
 
+    /**
+     * Creates the key only when [KEY_ALIAS] is absent. An existing key is never
+     * replaced: a new alias would make the saved config undecryptable.
+     *
+     * New keys request StrongBox on API 28+ and fall back to the default
+     * Android Keystore if the device has none. A failed StrongBox attempt may
+     * leave an alias behind; that alias is removed before the fallback, and
+     * only because no ciphertext has been written yet.
+     *
+     * [KeyGenParameterSpec.Builder.setUnlockedDeviceRequired] is not set. The
+     * monitor decrypts this config while the screen is locked (a restarted
+     * service, not only the post-unlock boot broadcast). That flag would make
+     * those reads fail.
+     */
     private fun ensureKey() {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         if (keyStore.containsAlias(KEY_ALIAS)) return
+        val strongBox = preferStrongBox(Build.VERSION.SDK_INT)
+        try {
+            generateKey(strongBox)
+        } catch (first: Exception) {
+            if (!strongBox) throw first
+            Log.w(TAG, "StrongBox key generation failed; using the default keystore", first)
+            try {
+                if (keyStore.containsAlias(KEY_ALIAS)) {
+                    keyStore.deleteEntry(KEY_ALIAS)
+                }
+                generateKey(strongBox = false)
+            } catch (fallback: Exception) {
+                fallback.addSuppressed(first)
+                throw fallback
+            }
+        }
+    }
+
+    private fun generateKey(strongBox: Boolean) {
         val keyGenerator = KeyGenerator.getInstance(
             KeyProperties.KEY_ALGORITHM_AES,
             ANDROID_KEYSTORE
         )
-        val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .setRandomizedEncryptionRequired(true)
-            .setUserAuthenticationRequired(false)
-            .build()
-        keyGenerator.init(spec)
+        keyGenerator.init(newKeySpec(strongBox))
         keyGenerator.generateKey()
     }
 
@@ -238,5 +262,24 @@ class SecureConfigStore(context: Context) {
         private const val PREFS_NAME_LEGACY = "wg_secure_prefs"
         private const val KEY_CONFIG = "wg_config"
         private const val KEY_FILE_NAME = "wg_config_file_name"
+
+        /** StrongBox key generation exists from API 28. */
+        internal fun preferStrongBox(sdkInt: Int): Boolean = sdkInt >= Build.VERSION_CODES.P
+
+        internal fun newKeySpec(strongBox: Boolean): KeyGenParameterSpec {
+            val builder = KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .setRandomizedEncryptionRequired(true)
+                .setUserAuthenticationRequired(false)
+            if (strongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                builder.setIsStrongBoxBacked(true)
+            }
+            return builder.build()
+        }
     }
 }
