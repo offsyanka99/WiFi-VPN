@@ -4,6 +4,10 @@ All notable changes to WiFi VPN are recorded here. The app version is `versionNa
 
 ## [Unreleased]
 
+## [1.5.1] — 2026-12-16
+
+- **SSID:** one poller looks up a hidden network name. The connectivity callback no longer schedules its own retries. The bounded wait before the VPN comes up, and the slower watch after that, still run, and they do not run together. An unknown name is still treated as untrusted once the wait ends.
+
 ## [1.5.0] — 2026-12-12
 
 - **Toolchain:** Gradle **9.9.4** (security fixes on the 9.9 line). Distribution checksum stays pinned in the wrapper.

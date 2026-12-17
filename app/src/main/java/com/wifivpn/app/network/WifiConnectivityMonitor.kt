@@ -726,11 +726,10 @@ class WifiConnectivityMonitor(private val context: Context) {
      *
      * Uses the trusted SSID set from [setTrustedSsids]. Emissions are debounced and
      * filtered to policy-relevant changes (see [WifiSnapshot.samePolicyAs]).
-     * When Wi‑Fi is up but SSID is still unknown, retries a few times after a roam.
+     * A hidden SSID is polled by the monitor service, not by a retry schedule here.
      */
     @OptIn(FlowPreview::class)
     fun wifiStatusFlow(): Flow<WifiSnapshot> = callbackFlow {
-        val retryRunnables = mutableListOf<Runnable>()
         /** Last policy-relevant caps signature per network — skips RSSI-only updates. */
         val lastCapsSig = ConcurrentHashMap<Network, String>()
         val debounceEmit = object : Runnable {
@@ -744,41 +743,12 @@ class WifiConnectivityMonitor(private val context: Context) {
                     )
                 }
                 trySend(snap)
-
-                // After boot / roam the platform often redacts SSID for many seconds.
-                // Keep re-sampling so policy can switch to trusted once the name is readable.
-                if (snap.wifiConnected && snap.ssid == null && hasSsidPermission()) {
-                    clearRetries()
-                    val delaysMs = longArrayOf(
-                        500L, 1_500L, 3_000L, 6_000L, 12_000L, 20_000L, 30_000L, 45_000L
-                    )
-                    delaysMs.forEach { delayMs ->
-                        val r = Runnable {
-                            val retry = snapshot(trustedSsidsRef.get())
-                            trySend(retry)
-                        }
-                        retryRunnables += r
-                        mainHandler.postDelayed(r, delayMs)
-                    }
-                } else if (snap.ssid != null) {
-                    clearRetries()
-                }
-            }
-
-            fun clearRetries() {
-                retryRunnables.forEach { mainHandler.removeCallbacks(it) }
-                retryRunnables.clear()
             }
         }
 
         fun scheduleEmit() {
             mainHandler.removeCallbacks(debounceEmit)
             mainHandler.postDelayed(debounceEmit, EMIT_DEBOUNCE_MS)
-        }
-
-        fun clearRetries() {
-            retryRunnables.forEach { mainHandler.removeCallbacks(it) }
-            retryRunnables.clear()
         }
 
         fun onCapsChanged(network: Network, caps: NetworkCapabilities) {
@@ -902,7 +872,6 @@ class WifiConnectivityMonitor(private val context: Context) {
 
         awaitClose {
             mainHandler.removeCallbacks(debounceEmit)
-            clearRetries()
             knownNetworks.clear()
             lastCapsSig.clear()
             stopSsidLocationBridge()

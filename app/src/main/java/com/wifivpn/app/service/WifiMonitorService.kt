@@ -208,36 +208,38 @@ class WifiMonitorService : LifecycleService() {
     }
 
     private suspend fun applyWifiDecisionLocked(snap: WifiConnectivityMonitor.WifiSnapshot) {
-        val wantVpnOn = !snap.onTrustedWifi
-        // Do not include transports: VPN up/down must not re-key policy (cancels connect).
-        val policyKey =
-            "${snap.wifiConnected}|${snap.ssid}|${snap.onTrustedWifi}|$wantVpnOn"
-        val tunnelMatches =
-            (wantVpnOn && app.wireGuardManager.isUp) ||
-                (!wantVpnOn && !app.wireGuardManager.isUp)
-        if (policyKey == lastPolicyKey && tunnelMatches) {
-            // Soft UI refresh only
-            val prev = _uiState.value
-            val next = prev.copy(
-                wifiConnected = snap.wifiConnected,
-                onTrustedWifi = snap.onTrustedWifi,
-                currentSsid = snap.ssid,
-                vpnActive = app.wireGuardManager.isUp && hasLivePeerHandshake()
-            )
-            _uiState.value = next
-            // Keep transfer polling alive if the tunnel is already up.
-            if (app.wireGuardManager.isUp) {
-                startStatsPolling()
-            } else {
-                stopStatsPolling()
+        when (val decision = WifiPolicy.decide(
+            wifiConnected = snap.wifiConnected,
+            ssid = snap.ssid,
+            onTrustedWifi = snap.onTrustedWifi,
+            lastPolicyKey = lastPolicyKey,
+            tunnelUp = app.wireGuardManager.isUp,
+            peerReconnectInFlight = peerReconnectInFlight
+        )) {
+            WifiPolicyDecision.RefreshOnly -> {
+                // Soft UI refresh only
+                val prev = _uiState.value
+                val next = prev.copy(
+                    wifiConnected = snap.wifiConnected,
+                    onTrustedWifi = snap.onTrustedWifi,
+                    currentSsid = snap.ssid,
+                    vpnActive = app.wireGuardManager.isUp && hasLivePeerHandshake()
+                )
+                _uiState.value = next
+                // Keep transfer polling alive if the tunnel is already up.
+                if (app.wireGuardManager.isUp) {
+                    startStatsPolling()
+                } else {
+                    stopStatsPolling()
+                }
+                // VPN may already be on with unknown SSID (post-boot); keep watching for the name.
+                maybeStartUnknownSsidWatch(snap)
+                if (snap.onTrustedWifi) rememberTrustedAssociationIfLive(snap)
+                if (prev != next) notifyUiSurfaces()
+                return
             }
-            // VPN may already be on with unknown SSID (post-boot); keep watching for the name.
-            maybeStartUnknownSsidWatch(snap)
-            if (snap.onTrustedWifi) rememberTrustedAssociationIfLive(snap)
-            if (prev != next) notifyUiSurfaces()
-            return
+            else -> lastPolicyKey = decision.policyKey
         }
-        lastPolicyKey = policyKey
 
         if (Log.isLoggable(TAG, Log.DEBUG)) {
             Log.d(
@@ -346,16 +348,16 @@ class WifiMonitorService : LifecycleService() {
     private suspend fun resolveSsidBeforeVpnUp(
         snap: WifiConnectivityMonitor.WifiSnapshot
     ): WifiConnectivityMonitor.WifiSnapshot {
-        if (!snap.wifiConnected ||
-            snap.ssid != null ||
-            !snap.hasSsidPermission ||
+        if (!SsidPoll.needsSsid(snap.wifiConnected, snap.ssid, snap.hasSsidPermission) ||
             app.wireGuardManager.isUp
         ) {
             return snap
         }
+        // The bounded wait is the poller until it finishes. Do not also run the 5s watch.
+        stopUnknownSsidWatch()
 
         val afterRestart = startSource == SOURCE_BOOT || startSource == SOURCE_UPDATE
-        val maxWaitMs = if (afterRestart) SSID_RESOLVE_BOOT_MAX_MS else SSID_RESOLVE_MAX_MS
+        val maxWaitMs = SsidPoll.maxWaitMs(afterRestart)
         val resolving = getString(
             if (locationAccess) {
                 R.string.notification_resolving_ssid
@@ -376,14 +378,14 @@ class WifiMonitorService : LifecycleService() {
         app.diagnosticLogger.i(
             CAT_VPN,
             "defer VPN up — Wi‑Fi up but SSID unknown " +
-                "(poll ${SSID_RESOLVE_POLL_MS}ms up to ${maxWaitMs}ms source=$startSource)"
+                "(poll ${SsidPoll.RESOLVE_INTERVAL_MS}ms up to ${maxWaitMs}ms source=$startSource)"
         )
 
         var elapsed = 0L
         var current = snap
         while (elapsed < maxWaitMs) {
-            delay(SSID_RESOLVE_POLL_MS)
-            elapsed += SSID_RESOLVE_POLL_MS
+            delay(SsidPoll.RESOLVE_INTERVAL_MS)
+            elapsed += SsidPoll.RESOLVE_INTERVAL_MS
             current = wifiMonitor.snapshot(wifiMonitor.getTrustedSsids())
             if (!current.wifiConnected) {
                 app.diagnosticLogger.i(
@@ -422,7 +424,7 @@ class WifiMonitorService : LifecycleService() {
      * name can turn the VPN off (BOOT_COMPLETED often never re-fires capabilities).
      */
     private fun maybeStartUnknownSsidWatch(snap: WifiConnectivityMonitor.WifiSnapshot) {
-        if (!snap.wifiConnected || snap.ssid != null || !snap.hasSsidPermission) {
+        if (!SsidPoll.needsSsid(snap.wifiConnected, snap.ssid, snap.hasSsidPermission)) {
             stopUnknownSsidWatch()
             return
         }
@@ -431,10 +433,10 @@ class WifiMonitorService : LifecycleService() {
             app.diagnosticLogger.i(
                 CAT_VPN,
                 "SSID still unknown after policy — watching every " +
-                    "${SSID_UNKNOWN_WATCH_MS}ms until resolved or Wi‑Fi drops"
+                    "${SsidPoll.WATCH_INTERVAL_MS}ms until resolved or Wi‑Fi drops"
             )
             while (true) {
-                delay(SSID_UNKNOWN_WATCH_MS)
+                delay(SsidPoll.WATCH_INTERVAL_MS)
                 if (!_uiState.value.monitoring) break
                 val latest = wifiMonitor.snapshot(wifiMonitor.getTrustedSsids())
                 if (!latest.wifiConnected) {
@@ -1201,27 +1203,6 @@ class WifiMonitorService : LifecycleService() {
          */
         private const val VPN_FAILURE_CONTENT_REQUEST = 1003
         private const val VPN_FAILURE_SETTINGS_REQUEST = 1004
-
-        /** Poll interval while waiting for a redacted/unknown SSID to become readable. */
-        private const val SSID_RESOLVE_POLL_MS = 1_000L
-
-        /**
-         * Max time to wait for SSID before treating Wi‑Fi as untrusted (manual/UI start).
-         */
-        private const val SSID_RESOLVE_MAX_MS = 15_000L
-
-        /**
-         * Longer cap after reboot / app update, where Android withholds SSID for much
-         * longer. Bounded on purpose: waiting forever would leave traffic unprotected on
-         * a network we cannot identify.
-         */
-        private const val SSID_RESOLVE_BOOT_MAX_MS = 90_000L
-
-        /**
-         * If VPN was brought up while SSID was still unknown, re-check this often
-         * until the name appears or Wi‑Fi drops.
-         */
-        private const val SSID_UNKNOWN_WATCH_MS = 5_000L
 
         /**
          * After phone reboot ([SOURCE_BOOT] only): delay before the first Wi‑Fi / cellular

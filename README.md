@@ -1,6 +1,6 @@
 # WiFi VPN
 
-**Version 1.5.0**
+**Version 1.5.1**
 
 Android app that monitors **trusted Wi‑Fi networks** in the background and automatically controls a **WireGuard** tunnel:
 
@@ -38,20 +38,20 @@ Signed release APKs are published as **[GitHub Release assets](https://github.co
 | Version | Download |
 |---------|----------|
 | **Latest** | [Releases](https://github.com/offsyanka99/WiFi-VPN/releases/latest) |
+| **1.5.1** | [v1.5.1](https://github.com/offsyanka99/WiFi-VPN/releases/tag/v1.5.1) |
 | **1.5.0** | [v1.5.0](https://github.com/offsyanka99/WiFi-VPN/releases/tag/v1.5.0) |
 | **1.4.14** | [v1.4.14](https://github.com/offsyanka99/WiFi-VPN/releases/tag/v1.4.14) |
-| **1.4.13** | [v1.4.13](https://github.com/offsyanka99/WiFi-VPN/releases/tag/v1.4.13) |
 
 Install with:
 
 ```bash
 # After downloading the APK from the GitHub release page:
-adb install -r wifi-vpn-1.5.0-release.apk
+adb install -r wifi-vpn-1.5.1-release.apk
 ```
 
 ## Changelog
 
-Release history is in [CHANGELOG.md](CHANGELOG.md). The current app version is **1.5.0**.
+Release history is in [CHANGELOG.md](CHANGELOG.md). The current app version is **1.5.1**.
 
 ## Branches
 
@@ -60,7 +60,7 @@ Release history is in [CHANGELOG.md](CHANGELOG.md). The current app version is *
 | **`release/1.0`** | Stable **v1.0** release line (bugfixes only if needed) |
 | **`main`** | Ongoing development for future versions |
 
-Download tags currently published: `v1.4.13` / `v1.4.14` / `v1.5.0`. Older notes are in [CHANGELOG.md](CHANGELOG.md).
+Download tags currently published: `v1.4.14` / `v1.5.0` / `v1.5.1`. Older notes are in [CHANGELOG.md](CHANGELOG.md).
 
 ## Features
 
@@ -119,14 +119,15 @@ echo "sdk.dir=$HOME/Android/Sdk" > local.properties
 cd /path/to/WiFi-VPN
 ./gradlew assembleDebug
 # APK: app/build/outputs/apk/debug/wifi-vpn-<version>-debug.apk
-adb install -r app/build/outputs/apk/debug/wifi-vpn-1.5.0-debug.apk
+adb install -r app/build/outputs/apk/debug/wifi-vpn-1.5.1-debug.apk
 ```
 
 ### Unit tests
 
 JVM unit tests (JUnit 4 + Robolectric) cover config helpers, the keystore key spec,
-SSID normalization, policy snapshot equality, transfer formatting and rate sampling,
-intent auth, and WireGuard error classification:
+SSID normalization, the trusted/untrusted VPN action, policy snapshot equality,
+transfer formatting and rate sampling, diagnostic-log rotation, intent auth, and
+WireGuard error classification:
 
 ```bash
 ./gradlew :app:testDebugUnitTest
@@ -142,18 +143,18 @@ Release builds use signing from `keystore.properties` (see `app/build.gradle.kts
 ./gradlew :app:assembleRelease
 
 # Output:
-#   app/build/outputs/apk/release/wifi-vpn-1.5.0-release.apk
+#   app/build/outputs/apk/release/wifi-vpn-1.5.1-release.apk
 
-adb install -r app/build/outputs/apk/release/wifi-vpn-1.5.0-release.apk
+adb install -r app/build/outputs/apk/release/wifi-vpn-1.5.1-release.apk
 
 # Publish to GitHub (example) — do not commit the APK:
-gh release create v1.5.0 \
-  app/build/outputs/apk/release/wifi-vpn-1.5.0-release.apk \
-  --title "1.5.0" \
+gh release create v1.5.1 \
+  app/build/outputs/apk/release/wifi-vpn-1.5.1-release.apk \
+  --title "1.5.1" \
   --notes "See CHANGELOG.md."
 ```
 
-Current release: **1.5.0** (`versionCode` 31). Build outputs under `app/build/` are gitignored. APKs are distributed via **GitHub Releases**, not the git tree.
+Current release: **1.5.1** (`versionCode` 32). Build outputs under `app/build/` are gitignored. APKs are distributed via **GitHub Releases**, not the git tree.
 
 ## Setup
 

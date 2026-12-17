@@ -6,10 +6,8 @@ import android.net.Uri
 import android.os.Build
 import android.util.Log
 import androidx.core.content.FileProvider
-import java.io.BufferedInputStream
 import java.io.BufferedWriter
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.OutputStreamWriter
 import java.time.Instant
@@ -416,42 +414,10 @@ class DiagnosticLogger(context: Context) {
     }
 
     private fun rotateIfNeededUnlocked() {
-        if (!logFile.exists() || logFile.length() < MAX_BYTES) return
-        val temp = File(logDir, "$LOG_FILE_NAME.tmp")
-        try {
-            val total = logFile.length()
-            val skipTarget = total / 2
-            BufferedInputStream(FileInputStream(logFile), STREAM_BUF).use { input ->
-                var skipped = 0L
-                while (skipped < skipTarget) {
-                    val n = input.skip(skipTarget - skipped)
-                    if (n <= 0L) {
-                        if (input.read() < 0) break
-                        skipped++
-                    } else {
-                        skipped += n
-                    }
-                }
-                while (true) {
-                    val b = input.read()
-                    if (b < 0 || b == '\n'.code) break
-                }
-                FileOutputStream(temp).buffered(STREAM_BUF).use { out ->
-                    val header =
-                        "${timeFormat.format(Instant.now())} INFO [SESSION] log rotated " +
-                            "(kept recent half, max_bytes=$MAX_BYTES)\n"
-                    out.write(header.toByteArray(Charsets.UTF_8))
-                    input.copyTo(out, STREAM_BUF)
-                }
-            }
-            if (!temp.renameTo(logFile)) {
-                temp.copyTo(logFile, overwrite = true)
-                temp.delete()
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Log rotation failed", e)
-            runCatching { if (temp.exists()) temp.delete() }
-        }
+        val header =
+            "${timeFormat.format(Instant.now())} INFO [SESSION] log rotated " +
+                "(kept recent half, max_bytes=$MAX_BYTES)\n"
+        DiagnosticLogRotation.rotateIfNeeded(logFile, MAX_BYTES, header)
     }
 
     /** [Thread.getId] is deprecated; [Thread.threadId] is preferred on newer runtimes. */
