@@ -1,0 +1,659 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/editorRoot"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    tools:context=".ProfileEditorActivity">
+
+    <com.google.android.material.appbar.MaterialToolbar
+        android:id="@+id/toolbar"
+        android:layout_width="match_parent"
+        android:layout_height="?attr/actionBarSize"
+        android:paddingHorizontal="4dp"
+        app:navigationIcon="?attr/homeAsUpIndicator"
+        app:title="@string/profile_editor_title" />
+
+    <androidx.core.widget.NestedScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:fillViewport="true"
+        android:paddingHorizontal="20dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="20dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/editorReason"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:textAppearance="?attr/textAppearanceBodyMedium"
+                android:textColor="@color/status_warn"
+                android:visibility="gone"
+                tools:text="Enter the password for this profile"
+                tools:visibility="visible" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/label_protocol"
+                android:textAppearance="?attr/textAppearanceTitleSmall" />
+
+            <com.google.android.material.button.MaterialButtonToggleGroup
+                android:id="@+id/protocolGroup"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                app:selectionRequired="true"
+                app:singleSelection="true">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnProtoWireguard"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/protocol_wireguard" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnProtoOpenvpn"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/protocol_openvpn" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnProtoIpsec"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/protocol_ipsec" />
+            </com.google.android.material.button.MaterialButtonToggleGroup>
+
+            <com.google.android.material.textfield.TextInputLayout
+                style="@style/Widget.WifiVpn.Field"
+                android:hint="@string/hint_profile_name">
+
+                <com.google.android.material.textfield.TextInputEditText
+                    android:id="@+id/inputName"
+                    style="@style/Widget.WifiVpn.Field.Text"
+                    android:inputType="text"
+                    android:maxLength="48" />
+            </com.google.android.material.textfield.TextInputLayout>
+
+            <!-- WireGuard -->
+            <LinearLayout
+                android:id="@+id/sectionWireguard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+                <TextView
+                    style="@style/Widget.WifiVpn.SectionTitle"
+                    android:text="@string/section_interface" />
+
+                <com.google.android.material.textfield.TextInputLayout
+                    style="@style/Widget.WifiVpn.Field"
+                    android:hint="@string/hint_wg_private_key"
+                    app:endIconMode="password_toggle">
+
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/inputWgPrivateKey"
+                        style="@style/Widget.WifiVpn.Field.Secret" />
+                </com.google.android.material.textfield.TextInputLayout>
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnWgGenerate"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/btn_generate_key" />
+
+                <TextView
+                    android:id="@+id/wgPublicKey"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:textAppearance="?attr/textAppearanceBodySmall"
+                    android:textIsSelectable="true"
+                    android:visibility="gone"
+                    tools:text="Public key: abc…"
+                    tools:visibility="visible" />
+
+                <com.google.android.material.textfield.TextInputLayout
+                    style="@style/Widget.WifiVpn.Field"
+                    android:hint="@string/hint_wg_addresses">
+
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/inputWgAddresses"
+                        style="@style/Widget.WifiVpn.Field.Text"
+                        android:inputType="textUri|textNoSuggestions" />
+                </com.google.android.material.textfield.TextInputLayout>
+
+                <com.google.android.material.textfield.TextInputLayout
+                    style="@style/Widget.WifiVpn.Field"
+                    android:hint="@string/hint_wg_dns">
+
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/inputWgDns"
+                        style="@style/Widget.WifiVpn.Field.Text"
+                        android:inputType="textUri|textNoSuggestions" />
+                </com.google.android.material.textfield.TextInputLayout>
+
+                <com.google.android.material.textfield.TextInputLayout
+                    style="@style/Widget.WifiVpn.Field"
+                    android:hint="@string/hint_mtu">
+
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/inputWgMtu"
+                        style="@style/Widget.WifiVpn.Field.Text"
+                        android:inputType="number"
+                        android:maxLength="5" />
+                </com.google.android.material.textfield.TextInputLayout>
+
+                <TextView
+                    style="@style/Widget.WifiVpn.SectionTitle"
+                    android:text="@string/section_peer" />
+
+                <com.google.android.material.textfield.TextInputLayout
+                    style="@style/Widget.WifiVpn.Field"
+                    android:hint="@string/hint_wg_peer_public_key">
+
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/inputWgPeerPublicKey"
+                        style="@style/Widget.WifiVpn.Field.Text"
+                        android:fontFamily="monospace"
+                        android:inputType="textNoSuggestions|textVisiblePassword" />
+                </com.google.android.material.textfield.TextInputLayout>
+
+                <com.google.android.material.textfield.TextInputLayout
+                    style="@style/Widget.WifiVpn.Field"
+                    android:hint="@string/hint_wg_psk"
+                    app:endIconMode="password_toggle">
+
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/inputWgPsk"
+                        style="@style/Widget.WifiVpn.Field.Secret" />
+                </com.google.android.material.textfield.TextInputLayout>
+
+                <com.google.android.material.textfield.TextInputLayout
+                    style="@style/Widget.WifiVpn.Field"
+                    android:hint="@string/hint_endpoint">
+
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/inputWgEndpoint"
+                        style="@style/Widget.WifiVpn.Field.Text"
+                        android:inputType="textUri|textNoSuggestions" />
+                </com.google.android.material.textfield.TextInputLayout>
+
+                <com.google.android.material.textfield.TextInputLayout
+                    style="@style/Widget.WifiVpn.Field"
+                    android:hint="@string/hint_wg_allowed_ips">
+
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/inputWgAllowedIps"
+                        style="@style/Widget.WifiVpn.Field.Text"
+                        android:inputType="textUri|textNoSuggestions" />
+                </com.google.android.material.textfield.TextInputLayout>
+
+                <com.google.android.material.textfield.TextInputLayout
+                    style="@style/Widget.WifiVpn.Field"
+                    android:hint="@string/hint_wg_keepalive">
+
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/inputWgKeepalive"
+                        style="@style/Widget.WifiVpn.Field.Text"
+                        android:inputType="number"
+                        android:maxLength="5" />
+                </com.google.android.material.textfield.TextInputLayout>
+
+                <TextView
+                    android:id="@+id/wgExtraPeers"
+                    style="@style/Widget.WifiVpn.Help"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <!-- OpenVPN -->
+            <LinearLayout
+                android:id="@+id/sectionOpenvpn"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <com.google.android.material.textfield.TextInputLayout
+                    style="@style/Widget.WifiVpn.Field"
+                    android:hint="@string/hint_server">
+
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/inputOvpnServer"
+                        style="@style/Widget.WifiVpn.Field.Text"
+                        android:inputType="textUri|textNoSuggestions" />
+                </com.google.android.material.textfield.TextInputLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.textfield.TextInputLayout
+                        style="@style/Widget.WifiVpn.Field"
+                        android:layout_width="0dp"
+                        android:layout_marginEnd="12dp"
+                        android:layout_weight="1"
+                        android:hint="@string/hint_port">
+
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/inputOvpnPort"
+                            style="@style/Widget.WifiVpn.Field.Text"
+                            android:inputType="number"
+                            android:maxLength="5" />
+                    </com.google.android.material.textfield.TextInputLayout>
+
+                    <com.google.android.material.button.MaterialButtonToggleGroup
+                        android:id="@+id/ovpnTransportGroup"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        app:selectionRequired="true"
+                        app:singleSelection="true">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnOvpnUdp"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/transport_udp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnOvpnTcp"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/transport_tcp" />
+                    </com.google.android.material.button.MaterialButtonToggleGroup>
+                </LinearLayout>
+
+                <com.google.android.material.textfield.TextInputLayout
+                    style="@style/Widget.WifiVpn.Field"
+                    android:hint="@string/hint_ca_cert_required">
+
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/inputOvpnCa"
+                        style="@style/Widget.WifiVpn.Field.Pem" />
+                </com.google.android.material.textfield.TextInputLayout>
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnOvpnLoadCa"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/btn_load_ca" />
+
+                <com.google.android.material.textfield.TextInputLayout
+                    style="@style/Widget.WifiVpn.Field"
+                    android:hint="@string/hint_user_cert">
+
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/inputOvpnCert"
+                        style="@style/Widget.WifiVpn.Field.Pem" />
+                </com.google.android.material.textfield.TextInputLayout>
+
+                <com.google.android.material.textfield.TextInputLayout
+                    style="@style/Widget.WifiVpn.Field"
+                    android:hint="@string/hint_private_key">
+
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/inputOvpnKey"
+                        style="@style/Widget.WifiVpn.Field.Pem" />
+                </com.google.android.material.textfield.TextInputLayout>
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnOvpnLoadCert"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/btn_load_client_cert" />
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/switchOvpnCredentials"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/label_use_credentials"
+                    android:textAppearance="?attr/textAppearanceBodyLarge" />
+
+                <LinearLayout
+                    android:id="@+id/ovpnCredentials"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <com.google.android.material.textfield.TextInputLayout
+                        style="@style/Widget.WifiVpn.Field"
+                        android:hint="@string/hint_username">
+
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/inputOvpnUsername"
+                            style="@style/Widget.WifiVpn.Field.Text"
+                            android:autofillHints="username"
+                            android:importantForAutofill="yes"
+                            android:inputType="text|textNoSuggestions" />
+                    </com.google.android.material.textfield.TextInputLayout>
+
+                    <com.google.android.material.textfield.TextInputLayout
+                        style="@style/Widget.WifiVpn.Field"
+                        android:hint="@string/hint_password"
+                        app:endIconMode="password_toggle">
+
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/inputOvpnPassword"
+                            style="@style/Widget.WifiVpn.Field.Secret"
+                            android:autofillHints="password"
+                            android:importantForAutofill="yes" />
+                    </com.google.android.material.textfield.TextInputLayout>
+                </LinearLayout>
+
+                <TextView
+                    style="@style/Widget.WifiVpn.SectionTitle"
+                    android:text="@string/label_tls_mode" />
+
+                <com.google.android.material.button.MaterialButtonToggleGroup
+                    android:id="@+id/ovpnTlsGroup"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    app:selectionRequired="true"
+                    app:singleSelection="true">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnTlsNone"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/tls_mode_none" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnTlsAuth"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/tls_mode_auth" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnTlsCrypt"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/tls_mode_crypt" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnTlsCryptV2"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/tls_mode_crypt_v2" />
+                </com.google.android.material.button.MaterialButtonToggleGroup>
+
+                <LinearLayout
+                    android:id="@+id/ovpnTlsKeySection"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <com.google.android.material.textfield.TextInputLayout
+                        style="@style/Widget.WifiVpn.Field"
+                        android:hint="@string/hint_tls_key">
+
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/inputOvpnTlsKey"
+                            style="@style/Widget.WifiVpn.Field.Pem" />
+                    </com.google.android.material.textfield.TextInputLayout>
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnOvpnLoadTlsKey"
+                        style="@style/Widget.Material3.Button.TextButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/btn_load_tls_key" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchOvpnKeyDirection"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:checked="true"
+                        android:text="@string/label_key_direction"
+                        android:textAppearance="?attr/textAppearanceBodyMedium" />
+                </LinearLayout>
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/switchOvpnRouteAll"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:checked="true"
+                    android:text="@string/label_route_all"
+                    android:textAppearance="?attr/textAppearanceBodyLarge" />
+
+                <TextView
+                    style="@style/Widget.WifiVpn.Help"
+                    android:text="@string/ovpn_route_all_help" />
+
+                <TextView
+                    android:id="@+id/ovpnExtra"
+                    style="@style/Widget.WifiVpn.Help"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <!-- IKEv2 / IPsec -->
+            <LinearLayout
+                android:id="@+id/sectionIpsec"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/ipsecNote"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:textAppearance="?attr/textAppearanceBodyMedium"
+                    android:textColor="@color/status_warn" />
+
+                <com.google.android.material.textfield.TextInputLayout
+                    style="@style/Widget.WifiVpn.Field"
+                    android:hint="@string/hint_server">
+
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/inputIpsecServer"
+                        style="@style/Widget.WifiVpn.Field.Text"
+                        android:inputType="textUri|textNoSuggestions" />
+                </com.google.android.material.textfield.TextInputLayout>
+
+                <com.google.android.material.textfield.TextInputLayout
+                    style="@style/Widget.WifiVpn.Field"
+                    android:hint="@string/hint_ike_identity">
+
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/inputIpsecIdentity"
+                        style="@style/Widget.WifiVpn.Field.Text"
+                        android:inputType="textEmailAddress|textNoSuggestions" />
+                </com.google.android.material.textfield.TextInputLayout>
+
+                <TextView
+                    style="@style/Widget.WifiVpn.SectionTitle"
+                    android:text="@string/label_auth_method" />
+
+                <com.google.android.material.button.MaterialButtonToggleGroup
+                    android:id="@+id/ipsecAuthGroup"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    app:selectionRequired="true"
+                    app:singleSelection="true">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnAuthPsk"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/auth_psk" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnAuthEap"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/auth_eap" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnAuthCert"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/auth_cert" />
+                </com.google.android.material.button.MaterialButtonToggleGroup>
+
+                <com.google.android.material.textfield.TextInputLayout
+                    android:id="@+id/tilIpsecPsk"
+                    style="@style/Widget.WifiVpn.Field"
+                    android:hint="@string/hint_psk"
+                    app:endIconMode="password_toggle">
+
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/inputIpsecPsk"
+                        style="@style/Widget.WifiVpn.Field.Secret" />
+                </com.google.android.material.textfield.TextInputLayout>
+
+                <LinearLayout
+                    android:id="@+id/ipsecEapSection"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <com.google.android.material.textfield.TextInputLayout
+                        style="@style/Widget.WifiVpn.Field"
+                        android:hint="@string/hint_username">
+
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/inputIpsecUsername"
+                            style="@style/Widget.WifiVpn.Field.Text"
+                            android:autofillHints="username"
+                            android:importantForAutofill="yes"
+                            android:inputType="text|textNoSuggestions" />
+                    </com.google.android.material.textfield.TextInputLayout>
+
+                    <com.google.android.material.textfield.TextInputLayout
+                        style="@style/Widget.WifiVpn.Field"
+                        android:hint="@string/hint_password"
+                        app:endIconMode="password_toggle">
+
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/inputIpsecPassword"
+                            style="@style/Widget.WifiVpn.Field.Secret"
+                            android:autofillHints="password"
+                            android:importantForAutofill="yes" />
+                    </com.google.android.material.textfield.TextInputLayout>
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/ipsecCertSection"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <com.google.android.material.textfield.TextInputLayout
+                        style="@style/Widget.WifiVpn.Field"
+                        android:hint="@string/hint_user_cert">
+
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/inputIpsecCert"
+                            style="@style/Widget.WifiVpn.Field.Pem" />
+                    </com.google.android.material.textfield.TextInputLayout>
+
+                    <com.google.android.material.textfield.TextInputLayout
+                        style="@style/Widget.WifiVpn.Field"
+                        android:hint="@string/hint_private_key">
+
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/inputIpsecKey"
+                            style="@style/Widget.WifiVpn.Field.Pem" />
+                    </com.google.android.material.textfield.TextInputLayout>
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnIpsecLoadCert"
+                        style="@style/Widget.Material3.Button.TextButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/btn_load_client_cert" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/ipsecCaSection"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <com.google.android.material.textfield.TextInputLayout
+                        style="@style/Widget.WifiVpn.Field"
+                        android:hint="@string/hint_ca_cert">
+
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/inputIpsecCa"
+                            style="@style/Widget.WifiVpn.Field.Pem" />
+                    </com.google.android.material.textfield.TextInputLayout>
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnIpsecLoadCa"
+                        style="@style/Widget.Material3.Button.TextButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/btn_load_ca" />
+
+                    <TextView
+                        style="@style/Widget.WifiVpn.Help"
+                        android:text="@string/ipsec_ca_help" />
+                </LinearLayout>
+
+                <com.google.android.material.textfield.TextInputLayout
+                    style="@style/Widget.WifiVpn.Field"
+                    android:hint="@string/hint_mtu">
+
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/inputIpsecMtu"
+                        style="@style/Widget.WifiVpn.Field.Text"
+                        android:inputType="number"
+                        android:maxLength="4" />
+                </com.google.android.material.textfield.TextInputLayout>
+            </LinearLayout>
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnSaveProfile"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:text="@string/btn_save_profile" />
+        </LinearLayout>
+    </androidx.core.widget.NestedScrollView>
+</LinearLayout>

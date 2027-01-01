@@ -9,9 +9,11 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.wifivpn.app.profile.StoredProfile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -58,13 +60,14 @@ class ConfigRepository(context: Context) {
     }
 
     // Populated by [migrateSecureConfigIfNeeded]; decrypting here would block Application.onCreate.
-    private val _wireGuardConfig = MutableStateFlow("")
-    private val _wireGuardConfigFileName = MutableStateFlow("")
+    private val _activeProfile = MutableStateFlow<StoredProfile?>(null)
     private val _configState = MutableStateFlow(SecureConfigStore.ConfigState.EMPTY)
 
-    val wireGuardConfig: Flow<String> = _wireGuardConfig.asStateFlow()
+    /** The one active profile, or null when none is saved or it cannot be decrypted. */
+    val activeProfile: StateFlow<StoredProfile?> = _activeProfile.asStateFlow()
 
-    val wireGuardConfigFileName: Flow<String> = _wireGuardConfigFileName.asStateFlow()
+    /** Display name of the active profile ("" when none). */
+    val profileName: Flow<String> = _activeProfile.map { it?.name.orEmpty() }
 
     /** Distinguishes "no config imported" from "config present but undecryptable". */
     val configState: Flow<SecureConfigStore.ConfigState> = _configState.asStateFlow()
@@ -129,42 +132,42 @@ class ConfigRepository(context: Context) {
     }
 
     private fun publishSecureConfig() {
-        _configState.value = secureConfig.state()
-        _wireGuardConfig.value = secureConfig.config
-        _wireGuardConfigFileName.value = secureConfig.fileName
+        val state = secureConfig.state()
+        _configState.value = state
+        _activeProfile.value = if (state == SecureConfigStore.ConfigState.OK) {
+            StoredProfile(secureConfig.protocol, secureConfig.config, secureConfig.fileName)
+        } else {
+            null
+        }
     }
 
-    /** Sync read for tile / quick checks after migration. */
-    fun getWireGuardConfigSync(): String = secureConfig.config
+    /** Last published profile. Does not touch the Keystore, so it is safe on the main thread. */
+    fun activeProfileSnapshot(): StoredProfile? = _activeProfile.value
 
-    fun getWireGuardConfigFileNameSync(): String = secureConfig.fileName
-
-    fun hasWireGuardConfigSync(): Boolean = secureConfig.config.isNotBlank()
+    fun hasProfileSync(): Boolean = _activeProfile.value != null
 
     /** Last published state. Does not touch the Keystore, so it is safe on the main thread. */
     fun lastConfigState(): SecureConfigStore.ConfigState = _configState.value
 
-    suspend fun getWireGuardConfig(): String {
+    /** Reads (and republishes) the active profile from encrypted storage. */
+    suspend fun getActiveProfile(): StoredProfile? {
         migrateSecureConfigIfNeeded()
         return withContext(Dispatchers.IO) {
-            secureConfig.config.also { _configState.value = secureConfig.state() }
+            publishSecureConfig()
+            _activeProfile.value
         }
     }
 
-    suspend fun getWireGuardConfigFileName(): String {
-        migrateSecureConfigIfNeeded()
-        return withContext(Dispatchers.IO) { secureConfig.fileName }
-    }
-
-    suspend fun setWireGuardConfig(config: String, fileName: String) {
+    /** Replaces the one active profile. Callers validate before saving. */
+    suspend fun setActiveProfile(profile: StoredProfile) {
         migrateSecureConfigIfNeeded()
         withContext(Dispatchers.IO) {
-            secureConfig.set(config.trim(), fileName)
+            secureConfig.setProfile(profile.protocol, profile.text.trim(), profile.name)
             publishSecureConfig()
         }
     }
 
-    suspend fun clearWireGuardConfig() {
+    suspend fun clearActiveProfile() {
         migrateSecureConfigIfNeeded()
         withContext(Dispatchers.IO) {
             secureConfig.clear()
@@ -326,14 +329,14 @@ class ConfigRepository(context: Context) {
         }
     }
 
-    /** Ready to run monitor in background (config + at least one trusted SSID). */
+    /** Ready to run monitor in background (profile + at least one trusted SSID). */
     suspend fun canStartMonitoring(): Boolean {
-        return getWireGuardConfig().isNotBlank() && getTrustedWifiSsids().isNotEmpty()
+        return getActiveProfile() != null && getTrustedWifiSsids().isNotEmpty()
     }
 
     /** Sync after migration — used by tile without blocking the main thread on DataStore. */
     fun canStartMonitoringSync(trustedCached: Set<String>? = null): Boolean {
-        if (secureConfig.config.isBlank()) return false
+        if (!hasProfileSync()) return false
         val trusted = trustedCached ?: return false
         return trusted.isNotEmpty()
     }

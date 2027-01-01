@@ -9,6 +9,7 @@ import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.util.Base64
 import android.util.Log
 import androidx.core.content.edit
+import com.wifivpn.app.profile.VpnProtocol
 import java.nio.ByteBuffer
 import java.security.GeneralSecurityException
 import java.security.KeyStore
@@ -18,7 +19,9 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Encrypted storage for WireGuard config (private keys must not sit in plain DataStore).
+ * Encrypted storage for the active VPN profile (private keys, pre-shared keys, and
+ * passwords must not sit in plain DataStore). The protocol tag is not secret and is
+ * stored in clear next to the ciphertext, in the same commit.
  *
  * Uses the Android Keystore AES-GCM key + ordinary [SharedPreferences] for ciphertext.
  * Replaces deprecated Jetpack [androidx.security.crypto.EncryptedSharedPreferences];
@@ -79,15 +82,31 @@ class SecureConfigStore(context: Context) {
         }
     }
 
+    /** Protocol of the stored profile. Installs from before multi-protocol have none: WireGuard. */
+    val protocol: VpnProtocol
+        get() = VpnProtocol.fromId(prefs.getString(KEY_PROTOCOL, null))
+
     fun set(config: String, fileName: String) {
-        write(KEY_CONFIG, config)
-        write(KEY_FILE_NAME, fileName)
+        setProfile(VpnProtocol.WIREGUARD, config, fileName)
+    }
+
+    /** Protocol, text, and name land in one commit, so a crash cannot mix two profiles. */
+    fun setProfile(protocol: VpnProtocol, text: String, name: String) {
+        val encodedText = encrypt(text)
+        val encodedName = encrypt(name)
+        prefs.edit(commit = true) {
+            putString(KEY_CONFIG, encodedText)
+            putString(KEY_FILE_NAME, encodedName)
+            putString(KEY_PROTOCOL, protocol.id)
+        }
+        readFailure = false
     }
 
     fun clear() {
-        prefs.edit {
+        prefs.edit(commit = true) {
             remove(KEY_CONFIG)
             remove(KEY_FILE_NAME)
+            remove(KEY_PROTOCOL)
         }
         readFailure = false
     }
@@ -262,6 +281,7 @@ class SecureConfigStore(context: Context) {
         private const val PREFS_NAME_LEGACY = "wg_secure_prefs"
         private const val KEY_CONFIG = "wg_config"
         private const val KEY_FILE_NAME = "wg_config_file_name"
+        private const val KEY_PROTOCOL = "profile_protocol"
 
         /** StrongBox key generation exists from API 28. */
         internal fun preferStrongBox(sdkInt: Int): Boolean = sdkInt >= Build.VERSION_CODES.P

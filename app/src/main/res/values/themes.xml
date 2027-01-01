@@ -29,5 +29,56 @@
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:colorBackgroundCacheHint">@null</item>
     </style>
+
+    <!-- Profile editor fields -->
+    <style name="Widget.WifiVpn.Field" parent="Widget.Material3.TextInputLayout.OutlinedBox">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginTop">8dp</item>
+    </style>
+
+    <style name="Widget.WifiVpn.Field.Text" parent="">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:imeOptions">flagNoPersonalizedLearning</item>
+    </style>
+
+    <!-- Keys, pre-shared keys and passwords: hidden, no suggestions, not learned by the keyboard -->
+    <style name="Widget.WifiVpn.Field.Secret" parent="Widget.WifiVpn.Field.Text">
+        <item name="android:inputType">textPassword</item>
+        <item name="android:fontFamily">monospace</item>
+        <item name="android:importantForAutofill">no</item>
+    </style>
+
+    <!-- Multi-line PEM blocks (certificates, private keys, static keys) -->
+    <style name="Widget.WifiVpn.Field.Pem" parent="">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:inputType">textMultiLine|textNoSuggestions|textVisiblePassword</item>
+        <item name="android:imeOptions">flagNoPersonalizedLearning</item>
+        <item name="android:importantForAutofill">no</item>
+        <item name="android:fontFamily">monospace</item>
+        <item name="android:textSize">11sp</item>
+        <item name="android:minLines">2</item>
+        <item name="android:maxLines">6</item>
+        <item name="android:gravity">top|start</item>
+        <item name="android:scrollbars">vertical</item>
+    </style>
+
+    <style name="Widget.WifiVpn.SectionTitle" parent="">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginTop">16dp</item>
+        <item name="android:textAppearance">?attr/textAppearanceTitleSmall</item>
+    </style>
+
+    <style name="Widget.WifiVpn.Help" parent="">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginTop">4dp</item>
+        <item name="android:textAppearance">?attr/textAppearanceBodySmall</item>
+        <item name="android:textColor">@color/status_off</item>
+    </style>
 </resources>
 

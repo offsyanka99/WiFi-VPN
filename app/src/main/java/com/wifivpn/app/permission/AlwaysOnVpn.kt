@@ -4,12 +4,13 @@ import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import android.util.Log
+import com.wifivpn.app.vpn.TunnelVpnService
 
 /**
  * Android's always-on VPN and "Block connections without VPN" are the only kill switch
- * this app can offer. [com.wireguard.android.backend.GoBackend] owns the [android.net.VpnService]
- * builder, so the app cannot set lockdown itself. The system settings are readable on
- * current Android versions; a [SecurityException] means the device hides them.
+ * this app can offer; only the user can turn them on. While [TunnelVpnService] runs it can
+ * answer for itself (API 29+); otherwise the system settings are read, which works on current
+ * Android versions. A [SecurityException] means the device hides them.
  */
 object AlwaysOnVpn {
 
@@ -35,6 +36,13 @@ object AlwaysOnVpn {
     }
 
     fun read(context: Context): Status {
+        TunnelVpnService.running()?.let { service ->
+            val alwaysOn = service.alwaysOn()
+            val lockdown = service.lockdown()
+            if (alwaysOn != null && lockdown != null) {
+                return Status(readable = true, alwaysOnForThisApp = alwaysOn, blockConnectionsWithoutVpn = alwaysOn && lockdown)
+            }
+        }
         return try {
             val resolver = context.applicationContext.contentResolver
             val app = Settings.Secure.getString(resolver, SECURE_APP)

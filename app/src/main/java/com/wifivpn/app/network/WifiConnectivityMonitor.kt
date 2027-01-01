@@ -24,6 +24,7 @@ import android.os.PowerManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.wifivpn.app.data.ConfigRepository
+import com.wifivpn.app.util.quietly
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -104,6 +105,24 @@ class WifiConnectivityMonitor(private val context: Context) {
     @Volatile
     private var locationBridgeActive: Boolean = false
 
+    /** Callers currently waiting for a hidden SSID (see [requestActiveSsidLocation]). */
+    private val activeLocationRequests = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /** Main-thread only. */
+    private var activeLocationRegistered = false
+
+    /** Separate from [ssidLocationListener] so removing it keeps the passive request. */
+    private val activeLocationListener = object : LocationListener {
+        override fun onLocationChanged(location: Location) = Unit
+
+        @Deprecated("Deprecated in Java")
+        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
+
+        override fun onProviderEnabled(provider: String) = Unit
+
+        override fun onProviderDisabled(provider: String) = Unit
+    }
+
     /**
      * Lightweight location listener: we do not use coordinates — only keep location
      * "active" so WifiInfo / transportInfo can expose SSID under a location FGS.
@@ -158,8 +177,12 @@ class WifiConnectivityMonitor(private val context: Context) {
     }
 
     /**
-     * Start low-rate location updates so platform SSID APIs treat us as location-active.
+     * Keeps a location request registered so platform SSID APIs treat us as location-active.
      * Required after BOOT_COMPLETED: without this, SSID stays redacted until the UI opens.
+     *
+     * Battery: only the PASSIVE provider is registered all the time (it piggybacks on other
+     * apps' fixes and costs nothing). A NETWORK request is added by
+     * [requestActiveSsidLocation] only while the monitor is actually waiting for a hidden name.
      */
     fun startSsidLocationBridge() {
         if (locationBridgeActive) return
@@ -173,32 +196,9 @@ class WifiConnectivityMonitor(private val context: Context) {
         }
         var registered = false
         try {
-            // NETWORK: uses cell/Wi‑Fi; enough to mark location active for SSID.
-            if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                lm.requestLocationUpdates(
-                    LocationManager.NETWORK_PROVIDER,
-                    LOCATION_BRIDGE_INTERVAL_MS,
-                    0f,
-                    ssidLocationListener,
-                    Looper.getMainLooper()
-                )
-                registered = true
-            }
-            // PASSIVE: no extra power; receives others' updates.
             if (lm.isProviderEnabled(LocationManager.PASSIVE_PROVIDER)) {
                 lm.requestLocationUpdates(
                     LocationManager.PASSIVE_PROVIDER,
-                    LOCATION_BRIDGE_INTERVAL_MS,
-                    0f,
-                    ssidLocationListener,
-                    Looper.getMainLooper()
-                )
-                registered = true
-            }
-            // Last resort on devices with only GPS (rare for SSID unlock, but try).
-            if (!registered && lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                lm.requestLocationUpdates(
-                    LocationManager.GPS_PROVIDER,
                     LOCATION_BRIDGE_INTERVAL_MS,
                     0f,
                     ssidLocationListener,
@@ -213,12 +213,13 @@ class WifiConnectivityMonitor(private val context: Context) {
             Log.w(TAG, "SSID location bridge failed: ${e.message}")
             return
         }
-        locationBridgeActive = registered
+        locationBridgeActive = true
         if (registered) {
-            Log.i(TAG, "SSID location bridge started (unlocks SSID under location FGS)")
+            Log.i(TAG, "SSID location bridge started (passive)")
         } else {
-            Log.w(TAG, "SSID location bridge: no location providers enabled")
+            Log.w(TAG, "SSID location bridge: passive provider unavailable")
         }
+        syncActiveLocation()
     }
 
     fun stopSsidLocationBridge() {
@@ -228,7 +229,53 @@ class WifiConnectivityMonitor(private val context: Context) {
         } catch (_: Exception) {
         }
         locationBridgeActive = false
+        activeLocationRequests.set(0)
+        syncActiveLocation()
         Log.i(TAG, "SSID location bridge stopped")
+    }
+
+    /**
+     * Adds (or releases) a low-rate NETWORK location request while a hidden Wi‑Fi name is being
+     * waited for. Calls are counted, so overlapping waits share one request.
+     */
+    fun requestActiveSsidLocation(active: Boolean) {
+        if (active) {
+            activeLocationRequests.incrementAndGet()
+        } else {
+            activeLocationRequests.updateAndGet { (it - 1).coerceAtLeast(0) }
+        }
+        mainHandler.post { syncActiveLocation() }
+    }
+
+    private fun syncActiveLocation() {
+        val want = locationBridgeActive && activeLocationRequests.get() > 0 && hasSsidPermission()
+        val lm = locationManager ?: return
+        if (want && !activeLocationRegistered) {
+            try {
+                val provider = when {
+                    lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
+                    lm.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
+                    else -> null
+                } ?: return
+                lm.requestLocationUpdates(
+                    provider,
+                    ACTIVE_LOCATION_INTERVAL_MS,
+                    0f,
+                    activeLocationListener,
+                    Looper.getMainLooper()
+                )
+                activeLocationRegistered = true
+                Log.i(TAG, "active location request on ($provider) while the Wi‑Fi name is hidden")
+            } catch (e: SecurityException) {
+                Log.w(TAG, "active location request denied", e)
+            } catch (e: Exception) {
+                Log.w(TAG, "active location request failed: ${e.message}")
+            }
+        } else if (!want && activeLocationRegistered) {
+            quietly { lm.removeUpdates(activeLocationListener) }
+            activeLocationRegistered = false
+            Log.i(TAG, "active location request off")
+        }
     }
 
     private fun isLocationEnabled(lm: LocationManager): Boolean {
@@ -875,9 +922,9 @@ class WifiConnectivityMonitor(private val context: Context) {
             knownNetworks.clear()
             lastCapsSig.clear()
             stopSsidLocationBridge()
-            runCatching { connectivityManager.unregisterNetworkCallback(wifiCallback) }
-            runCatching { connectivityManager.unregisterNetworkCallback(defaultCallback) }
-            runCatching { appContext.unregisterReceiver(wifiReceiver) }
+            quietly { connectivityManager.unregisterNetworkCallback(wifiCallback) }
+            quietly { connectivityManager.unregisterNetworkCallback(defaultCallback) }
+            quietly { appContext.unregisterReceiver(wifiReceiver) }
         }
     }
         .debounce(FLOW_DEBOUNCE_MS)
@@ -904,8 +951,10 @@ class WifiConnectivityMonitor(private val context: Context) {
         private const val EMIT_DEBOUNCE_MS = 250L
         /** Extra Flow-level debounce before policy consumers run. */
         private const val FLOW_DEBOUNCE_MS = 150L
-        /** Location request interval — only to keep location "active" for SSID reads. */
+        /** Passive request interval — only to keep location "active" for SSID reads. */
         private const val LOCATION_BRIDGE_INTERVAL_MS = 30_000L
+        /** NETWORK request interval while a hidden SSID is being waited for. */
+        private const val ACTIVE_LOCATION_INTERVAL_MS = 10_000L
         /** Placeholder returned instead of the real BSSID when location is unavailable. */
         private const val REDACTED_BSSID = "02:00:00:00:00:00"
 

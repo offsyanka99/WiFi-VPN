@@ -29,6 +29,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.wifivpn.app.configuration.BackgroundSettingsHelper
 import com.wifivpn.app.configuration.DiagnosticLogHelper
 import com.wifivpn.app.configuration.ExcludedAppLabels
+import com.wifivpn.app.configuration.ProfileUi
 import com.wifivpn.app.data.ConfigRepository
 import com.wifivpn.app.data.SecureConfigStore
 import com.wifivpn.app.databinding.ActivityConfigurationBinding
@@ -39,6 +40,14 @@ import com.wifivpn.app.network.LocalNetwork
 import com.wifivpn.app.network.WifiConnectivityMonitor
 import com.wifivpn.app.permission.AlwaysOnVpn
 import com.wifivpn.app.permission.BackgroundLocation
+import com.wifivpn.app.profile.ProfileCodec
+import com.wifivpn.app.profile.ProfileDraft
+import com.wifivpn.app.profile.ProfileDrafts
+import com.wifivpn.app.profile.ProfileException
+import com.wifivpn.app.profile.StoredProfile
+import com.wifivpn.app.profile.VpnProfile
+import com.wifivpn.app.profile.VpnProtocol
+import com.wifivpn.app.service.WifiMonitorService
 import com.wifivpn.app.tile.MonitorTileService
 import com.wifivpn.app.util.AppInfo
 import com.wifivpn.app.widget.StatusWidgets
@@ -51,7 +60,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * App settings: WireGuard config, trusted Wi‑Fi, VPN exclusions,
+ * App settings: VPN profile (import or edit), trusted Wi‑Fi, VPN exclusions,
  * VPN permission, battery / unused-app background settings, auto-start.
  */
 class ConfigurationActivity : AppCompatActivity() {
@@ -98,7 +107,7 @@ class ConfigurationActivity : AppCompatActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         val resultCode = result.resultCode
-        val stillNeedsPermission = app.wireGuardManager.prepareVpnPermission() != null
+        val stillNeedsPermission = app.tunnelController.prepareVpnPermission() != null
         Log.i(
             TAG,
             "VPN permission activity result: resultCode=$resultCode " +
@@ -108,7 +117,8 @@ class ConfigurationActivity : AppCompatActivity() {
         when {
             resultCode == RESULT_OK && !stillNeedsPermission -> {
                 logConfig("vpn_permission granted")
-                toast(getString(R.string.msg_vpn_permission_granted))
+                // IKEv2 may still need its own profile approval after the VPN consent.
+                if (!requestPendingConsent()) toast(getString(R.string.msg_vpn_permission_granted))
             }
             resultCode == RESULT_OK && stillNeedsPermission -> {
                 logConfig("vpn_permission still_missing after OK result")
@@ -158,7 +168,10 @@ class ConfigurationActivity : AppCompatActivity() {
                 )
             )
         }
-        binding.btnClearConfig.setOnClickListener { clearConfig() }
+        binding.btnClearConfig.setOnClickListener { confirmClearProfile() }
+        binding.btnEditProfile.setOnClickListener {
+            startActivity(Intent(this, ProfileEditorActivity::class.java))
+        }
         binding.btnAddWifi.setOnClickListener { addSsidFromInput() }
         binding.btnAddCurrentWifi.setOnClickListener { addCurrentSsid() }
         binding.btnChooseExcludedApps.setOnClickListener {
@@ -222,13 +235,8 @@ class ConfigurationActivity : AppCompatActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
-                    app.configRepository.wireGuardConfigFileName.collectLatest { name ->
-                        binding.configFileName.text = if (name.isBlank()) {
-                            getString(R.string.config_not_loaded)
-                        } else {
-                            getString(R.string.config_loaded, name)
-                        }
-                        binding.btnClearConfig.isEnabled = name.isNotBlank()
+                    app.configRepository.activeProfile.collectLatest { stored ->
+                        renderProfile(stored)
                     }
                 }
                 launch {
@@ -345,7 +353,7 @@ class ConfigurationActivity : AppCompatActivity() {
     }
 
     private fun requestVpnPermission() {
-        val prepare = app.wireGuardManager.prepareVpnPermission()
+        val prepare = app.tunnelController.consentIntent(currentProfile())
         if (prepare == null) {
             Log.i(TAG, "VPN permission already granted (prepare returned null)")
             toast(getString(R.string.msg_vpn_permission_already_granted))
@@ -373,10 +381,65 @@ class ConfigurationActivity : AppCompatActivity() {
     }
 
     private fun updateVpnPermissionButton() {
-        val needs = app.wireGuardManager.prepareVpnPermission() != null
+        val needs = app.tunnelController.prepareVpnPermission() != null
         binding.btnVpnPermission.isEnabled = needs
         binding.btnVpnPermission.alpha = if (needs) 1f else 0.5f
         Log.d(TAG, "VPN permission button needsGrant=$needs")
+    }
+
+    private fun currentProfile(): VpnProfile? =
+        app.configRepository.activeProfileSnapshot()?.let { runCatching { ProfileCodec.parse(it) }.getOrNull() }
+
+    /** Launches the IKEv2 profile approval if one is pending. True when a dialog was shown. */
+    private fun requestPendingConsent(): Boolean {
+        val profile = currentProfile() as? VpnProfile.Ipsec ?: return false
+        val intent = app.tunnelController.consentIntent(profile) ?: return false
+        return try {
+            toast(getString(R.string.msg_ipsec_consent_needed))
+            vpnPermissionLauncher.launch(intent)
+            true
+        } catch (e: ActivityNotFoundException) {
+            Log.w(TAG, "IKEv2 consent dialog unavailable", e)
+            false
+        }
+    }
+
+    private fun renderProfile(stored: StoredProfile?) {
+        val chip = binding.profileProtocolChip
+        if (stored == null) {
+            chip.visibility = View.GONE
+            binding.configFileName.text = getString(R.string.config_not_loaded)
+            binding.profileServer.visibility = View.GONE
+            binding.profileRouting.visibility = View.GONE
+            binding.profileNote.visibility = View.GONE
+            binding.btnClearConfig.isEnabled =
+                app.configRepository.lastConfigState() == SecureConfigStore.ConfigState.UNREADABLE
+            return
+        }
+        chip.text = ProfileUi.protocolLabel(this, stored.protocol)
+        chip.visibility = View.VISIBLE
+        binding.configFileName.text = stored.name
+        binding.btnClearConfig.isEnabled = true
+        val parsed = runCatching { ProfileCodec.parse(stored) }
+        val profile = parsed.getOrNull()
+        if (profile == null) {
+            binding.profileServer.visibility = View.GONE
+            binding.profileRouting.visibility = View.GONE
+            binding.profileNote.text = getString(
+                R.string.msg_config_invalid,
+                parsed.exceptionOrNull()?.message.orEmpty()
+            )
+            binding.profileNote.visibility = View.VISIBLE
+            return
+        }
+        val summary = ProfileCodec.summary(profile)
+        binding.profileServer.text = ProfileUi.serverLine(this, summary)
+        binding.profileServer.visibility = View.VISIBLE
+        binding.profileRouting.text = ProfileUi.routingLine(this, summary)
+        binding.profileRouting.visibility = View.VISIBLE
+        val note = ProfileUi.note(this, stored.protocol)
+        binding.profileNote.text = note.orEmpty()
+        binding.profileNote.visibility = if (note == null) View.GONE else View.VISIBLE
     }
 
     private fun importConfigFromUri(uri: Uri) {
@@ -399,29 +462,30 @@ class ConfigurationActivity : AppCompatActivity() {
                         return@launch
                     }
                     is ConfigDocument.Loaded -> {
-                        val parsed = app.wireGuardManager.parseConfig(document.raw)
-                        if (parsed.isFailure) {
-                            toast(
-                                getString(
-                                    R.string.msg_config_invalid,
-                                    parsed.exceptionOrNull()?.message ?: "parse error"
-                                )
+                        val result = try {
+                            withContext(Dispatchers.Default) {
+                                ProfileCodec.import(document.raw, document.fileName)
+                            }
+                        } catch (e: ProfileException) {
+                            logConfig("profile import rejected file=${LogRedactor.host(this@ConfigurationActivity, document.fileName)}")
+                            showInfoDialog(
+                                R.string.label_wg_config,
+                                getString(R.string.msg_profile_import_failed, e.message.orEmpty())
                             )
                             return@launch
                         }
-                        // Stored encrypted in-app — no need to keep persistable URI access.
-                        app.configRepository.setWireGuardConfig(document.raw, document.fileName)
-                        logConfig(
-                            "wireguard_config loaded file=${document.fileName} " +
-                                "bytes=${document.raw.length} fingerprint=" +
-                                DiagnosticSupport.configFingerprint(
-                                    this@ConfigurationActivity,
-                                    document.raw
+                        when (result) {
+                            is ProfileCodec.ImportResult.Ready -> saveImportedProfile(result.stored)
+                            is ProfileCodec.ImportResult.NeedsInput -> {
+                                logConfig("profile import needs input proto=${draftProtocol(result.draft).id}")
+                                // Secrets stay in memory; the editor asks for what is missing.
+                                val token = ProfileDrafts.put(result.draft, result.reason)
+                                startActivity(
+                                    Intent(this@ConfigurationActivity, ProfileEditorActivity::class.java)
+                                        .putExtra(ProfileEditorActivity.EXTRA_DRAFT_TOKEN, token)
                                 )
-                        )
-                        MonitorTileService.requestUpdate(this@ConfigurationActivity)
-                        StatusWidgets.updateAll(this@ConfigurationActivity)
-                        toast(getString(R.string.msg_config_saved))
+                            }
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -429,12 +493,33 @@ class ConfigurationActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 app.diagnosticLogger.logException(
                     CAT_CONFIG,
-                    "wireguard_config import failed: ${e.message ?: e.javaClass.simpleName}",
+                    "profile import failed: ${e.javaClass.simpleName}",
                     e
                 )
-                toast(getString(R.string.msg_config_read_failed, e.message ?: "error"))
+                toast(getString(R.string.msg_config_read_failed, e.javaClass.simpleName))
             }
         }
+    }
+
+    private suspend fun saveImportedProfile(stored: StoredProfile) {
+        app.configRepository.setActiveProfile(stored)
+        app.tunnelController.onProfileReplaced(stored.protocol)
+        logConfig(
+            "profile imported proto=${stored.protocol.id} bytes=${stored.text.length} " +
+                DiagnosticSupport.storedFingerprint(this, stored)
+        )
+        MonitorTileService.requestUpdate(this)
+        StatusWidgets.updateAll(this)
+        WifiMonitorService.instance?.onProfileChanged()
+        toast(getString(R.string.msg_config_saved))
+        updateVpnPermissionButton()
+        requestPendingConsent()
+    }
+
+    private fun draftProtocol(draft: ProfileDraft): VpnProtocol = when (draft) {
+        is ProfileDraft.WireGuard -> VpnProtocol.WIREGUARD
+        is ProfileDraft.Ipsec -> VpnProtocol.IPSEC
+        is ProfileDraft.OpenVpn -> VpnProtocol.OPENVPN
     }
 
     private sealed interface ConfigDocument {
@@ -444,7 +529,7 @@ class ConfigurationActivity : AppCompatActivity() {
     }
 
     private fun readConfigDocument(uri: Uri): ConfigDocument {
-        val fileName = queryDisplayName(uri) ?: "config.conf"
+        val fileName = queryDisplayName(uri) ?: "profile"
         val raw = contentResolver.openInputStream(uri)?.use { input ->
             val buf = ByteArray(MAX_CONFIG_IMPORT_BYTES + 1)
             var offset = 0
@@ -471,12 +556,24 @@ class ConfigurationActivity : AppCompatActivity() {
         return uri.lastPathSegment
     }
 
+    private fun confirmClearProfile() {
+        if (isFinishing || isDestroyed) return
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.dialog_clear_profile_title)
+            .setMessage(R.string.dialog_clear_profile_message)
+            .setPositiveButton(R.string.btn_clear) { _, _ -> clearConfig() }
+            .setNegativeButton(R.string.btn_cancel, null)
+            .show()
+    }
+
     private fun clearConfig() {
         lifecycleScope.launch {
-            app.configRepository.clearWireGuardConfig()
-            logConfig("wireguard_config cleared")
+            app.configRepository.clearActiveProfile()
+            app.tunnelController.onProfileReplaced(null)
+            logConfig("profile cleared")
             MonitorTileService.requestUpdate(this@ConfigurationActivity)
             StatusWidgets.updateAll(this@ConfigurationActivity)
+            WifiMonitorService.instance?.onProfileChanged()
             toast(getString(R.string.msg_config_cleared))
         }
     }
@@ -719,6 +816,9 @@ class ConfigurationActivity : AppCompatActivity() {
     }
 
     private fun bindSectionInfoIcons() {
+        binding.infoProfile.setOnClickListener {
+            showInfoDialog(R.string.label_wg_config, getString(R.string.profile_help))
+        }
         binding.infoTrustedWifi.setOnClickListener {
             showInfoDialog(R.string.label_trusted_wifi, getString(R.string.trusted_wifi_help))
         }
@@ -764,7 +864,7 @@ class ConfigurationActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "ConfigurationActivity"
         private const val CAT_CONFIG = "CONFIG"
-        /** Reject oversized imports (DoS / accidental binary). WireGuard confs are tiny. */
+        /** Reject oversized imports (DoS / accidental binary). Profiles with certificates stay small. */
         private const val MAX_CONFIG_IMPORT_BYTES = 512 * 1024
     }
 }

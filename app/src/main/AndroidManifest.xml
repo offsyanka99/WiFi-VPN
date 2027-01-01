@@ -13,7 +13,7 @@
         android:name="android.permission.NEARBY_WIFI_DEVICES"
         android:usesPermissionFlags="neverForLocation"
         tools:targetApi="33" />
-    <!-- Android 17+: WireGuard UDP to a LAN / CGNAT peer endpoint is blocked without it -->
+    <!-- Android 17+: a VPN server on a LAN / CGNAT address is blocked without it -->
     <uses-permission
         android:name="android.permission.ACCESS_LOCAL_NETWORK"
         tools:targetApi="37" />
@@ -65,6 +65,12 @@
             android:parentActivityName=".MainActivity"
             android:windowSoftInputMode="adjustResize" />
 
+        <activity
+            android:name=".ProfileEditorActivity"
+            android:exported="false"
+            android:parentActivityName=".ConfigurationActivity"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- Invisible trampoline: widget Start → FGS (Android 14+) without flashing MainActivity -->
         <activity
             android:name=".widget.WidgetStartActivity"
@@ -84,10 +90,37 @@
             android:foregroundServiceType="location|specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Monitors trusted WiFi SSIDs and activates WireGuard VPN when not on those networks" />
+                android:value="Monitors trusted WiFi SSIDs and turns the user's VPN (WireGuard, OpenVPN or IKEv2) on when not on those networks" />
         </service>
 
-        <!-- GoBackend$VpnService is provided by com.wireguard.android:tunnel -->
+        <!-- The app's only VpnService: WireGuard and OpenVPN build their TUN here, so
+             Always-on VPN, lockdown and per-app exclusions have one owner. -->
+        <service
+            android:name=".vpn.TunnelVpnService"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON"
+                android:value="true" />
+        </service>
+
+        <!-- The tunnel library's own VpnService is not used: a second VpnService would
+             confuse Always-on VPN. wireguard-go runs on TunnelVpnService's TUN instead. -->
+        <service
+            android:name="com.wireguard.android.backend.GoBackend$VpnService"
+            tools:node="remove" />
+
+        <!-- Platform IKEv2 events (API 33+). Not exported: only the system may start it. -->
+        <service
+            android:name=".vpn.VpnManagerEventService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.net.action.VPN_MANAGER_EVENT" />
+            </intent-filter>
+        </service>
 
         <!-- Quick Settings tile (Edit tiles → add WiFi VPN).
              Non-active mode so onStartListening runs whenever QS is open and

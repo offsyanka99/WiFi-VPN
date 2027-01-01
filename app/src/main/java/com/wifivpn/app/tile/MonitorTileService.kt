@@ -54,7 +54,7 @@ class MonitorTileService : TileService() {
         }
 
         val canStart = app.cachedCanStartMonitoring
-        val needsVpn = app.wireGuardManager.prepareVpnPermission() != null
+        val needsVpn = app.tunnelController.prepareVpnPermission() != null
         if (!canStart || needsVpn) {
             openApp(startMonitoring = false)
             applyTileAppearance(
@@ -109,14 +109,14 @@ class MonitorTileService : TileService() {
         val state = WifiMonitorService.uiState.value
         val running = state.monitoring || WifiMonitorService.instance != null
         val canStart = app?.cachedCanStartMonitoring == true
-        val vpnActive = running && (state.vpnActive || app?.wireGuardManager?.isUp == true)
+        val vpnActive = running && (state.vpnActive || app?.tunnelController?.isUp == true)
         applyTileAppearance(running = running, canStart = canStart, vpnActive = vpnActive)
     }
 
     private fun applyTileAppearance(running: Boolean, canStart: Boolean, vpnActive: Boolean) {
         val tile = qsTile ?: return
         val app = applicationContext as? WifiVpnApp
-        val tunnelName = displayTunnelName(app?.cachedConfigFileName.orEmpty())
+        val tunnelName = displayTunnelName(app?.cachedProfileName.orEmpty())
 
         val appLabel = getString(R.string.tile_label)
         tile.label = tunnelName ?: appLabel
@@ -164,13 +164,12 @@ class MonitorTileService : TileService() {
                 .substringAfterLast('\\')
                 .trim()
             if (base.isEmpty()) return null
-            val noExt = base
-                .removeSuffix(".conf")
-                .removeSuffix(".CONF")
-                .removeSuffix(".wg")
-                .removeSuffix(".WG")
-                .trim()
+            val lower = base.lowercase()
+            val ext = PROFILE_EXTENSIONS.firstOrNull { lower.endsWith(it) }
+            val noExt = (if (ext != null) base.dropLast(ext.length) else base).trim()
             return noExt.ifEmpty { null }
         }
+
+        private val PROFILE_EXTENSIONS = listOf(".conf", ".wg", ".ovpn", ".sswan", ".txt")
     }
 }

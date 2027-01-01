@@ -87,8 +87,8 @@ object StatusWidgets {
         val app = context.applicationContext as? WifiVpnApp
         val state = WifiMonitorService.uiState.value
         val monitoring = state.monitoring || WifiMonitorService.instance != null
-        val vpnActive = monitoring && (state.vpnActive || app?.wireGuardManager?.isUp == true)
-        val tunnelName = MonitorTileService.displayTunnelName(app?.cachedConfigFileName.orEmpty())
+        val vpnActive = monitoring && (state.vpnActive || app?.tunnelController?.isUp == true)
+        val tunnelName = MonitorTileService.displayTunnelName(app?.cachedProfileName.orEmpty())
         val title = tunnelName ?: context.getString(R.string.app_name)
 
         views.setTextViewText(R.id.widgetTitle, title)
@@ -155,7 +155,9 @@ object StatusWidgets {
         // Totals + last handshake age while VPN is up (rates stay on the main screen).
         // Prefer explicit status (peer unreachable, connecting, retry) whenever the
         // service reports VPN inactive — even if the tunnel interface is still tearing down.
-        val transferStats = if (vpnActive) app?.wireGuardManager?.transferStats?.value else null
+        val transferStats = if (vpnActive) app?.tunnelController?.transferStats?.value else null
+        val ipsecUp = vpnActive && state.vpnActive &&
+            app?.tunnelController?.activeProtocol?.hasTransferCounters == false
         val statusMessage = state.message.trim()
         val showStatusMessage = monitoring && !state.vpnActive && statusMessage.isNotEmpty()
         if (showStatusMessage) {
@@ -188,11 +190,25 @@ object StatusWidgets {
                 R.id.widgetTransfer,
                 ContextCompat.getColor(context, R.color.status_off)
             )
-            views.setViewVisibility(R.id.widgetHandshake, View.VISIBLE)
+            views.setViewVisibility(R.id.widgetHandshake, if (transferStats.hasHandshake) View.VISIBLE else View.GONE)
             views.setTextViewText(
                 R.id.widgetHandshake,
-                TransferStatsFormatter.formatWidgetHandshakeLine(context, transferStats)
+                if (transferStats.hasHandshake) {
+                    TransferStatsFormatter.formatWidgetHandshakeLine(context, transferStats)
+                } else {
+                    ""
+                }
             )
+        } else if (ipsecUp) {
+            // No counters exist for platform IKEv2; say what is known instead of zeros.
+            views.setViewVisibility(R.id.widgetTransfer, View.VISIBLE)
+            views.setTextViewText(R.id.widgetTransfer, context.getString(R.string.widget_ipsec_line))
+            views.setTextColor(
+                R.id.widgetTransfer,
+                ContextCompat.getColor(context, R.color.status_off)
+            )
+            views.setViewVisibility(R.id.widgetHandshake, View.GONE)
+            views.setTextViewText(R.id.widgetHandshake, "")
         } else {
             views.setViewVisibility(R.id.widgetTransfer, View.GONE)
             views.setTextViewText(R.id.widgetTransfer, "")
@@ -242,7 +258,7 @@ object StatusWidgets {
         }
 
         val canStart = app?.cachedCanStartMonitoring == true
-        val needsVpn = app?.wireGuardManager?.prepareVpnPermission() != null
+        val needsVpn = app?.tunnelController?.prepareVpnPermission() != null
         if (!canStart || needsVpn) {
             Log.i(TAG, "Open app for setup (canStart=$canStart needsVpn=$needsVpn)")
             openMainApp(appContext)

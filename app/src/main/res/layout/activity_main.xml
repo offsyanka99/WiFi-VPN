@@ -55,6 +55,17 @@
                     android:textColor="@color/status_off" />
 
                 <TextView
+                    android:id="@+id/statusProfile"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:textAppearance="?attr/textAppearanceBodyMedium"
+                    android:textColor="@color/status_off"
+                    android:visibility="gone"
+                    tools:text="Profile: home · WireGuard"
+                    tools:visibility="visible" />
+
+                <TextView
                     android:id="@+id/statusWifi"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -99,11 +110,28 @@
                 android:padding="16dp">
 
                 <TextView
+                    android:id="@+id/transferTitle"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:text="@string/transfer_section_title"
                     android:textAppearance="?attr/textAppearanceTitleMedium"
                     android:textColor="@color/md_theme_on_surface" />
+
+                <TextView
+                    android:id="@+id/transferNote"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/transfer_not_available_ipsec"
+                    android:textAppearance="?attr/textAppearanceBodySmall"
+                    android:textColor="@color/status_off"
+                    android:visibility="gone" />
+
+                <LinearLayout
+                    android:id="@+id/transferRows"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
 
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -181,6 +209,7 @@
                     android:textAppearance="?attr/textAppearanceBodySmall"
                     android:textColor="@color/status_off"
                     tools:text="Last handshake: 45s ago" />
+                </LinearLayout>
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 

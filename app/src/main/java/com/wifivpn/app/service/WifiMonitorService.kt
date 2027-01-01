@@ -3,14 +3,17 @@ package com.wifivpn.app.service
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
 import com.wifivpn.app.MainActivity
@@ -22,66 +25,111 @@ import com.wifivpn.app.network.LocalNetwork
 import com.wifivpn.app.network.WifiConnectivityMonitor
 import com.wifivpn.app.permission.AlwaysOnVpn
 import com.wifivpn.app.permission.BackgroundLocation
+import com.wifivpn.app.profile.ProfileCodec
+import com.wifivpn.app.profile.ProfileException
+import com.wifivpn.app.profile.VpnProfile
+import com.wifivpn.app.profile.VpnProtocol
 import com.wifivpn.app.tile.MonitorTileService
-import com.wifivpn.app.util.InternalIntentAuth
 import com.wifivpn.app.util.InternalIntentAuth.putInternalAuth
-import com.wifivpn.app.vpn.TunnelTransferStats
-import com.wifivpn.app.vpn.WireGuardManager
+import com.wifivpn.app.util.quietly
+import com.wifivpn.app.vpn.Health
+import com.wifivpn.app.vpn.TunnelController
+import com.wifivpn.app.vpn.TunnelErrors
+import com.wifivpn.app.vpn.TunnelException
+import com.wifivpn.app.vpn.TunnelPhase
 import com.wifivpn.app.widget.StatusWidgets
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Foreground service: watches trusted Wi‑Fi SSIDs and toggles WireGuard.
+ * Foreground service: watches trusted Wi‑Fi SSIDs and turns the VPN tunnel on or off.
  *
  * Policy:
  *  - Connected to a **trusted** SSID → VPN off
  *  - Any other Wi‑Fi, or no Wi‑Fi → VPN on
  *
- * VPN bring-up retries use Configuration → VPN connection retries.
- * While the tunnel is up, peer liveness is checked from the latest WireGuard
- * handshake; a stale peer triggers tear-down and reconnect with the same retry settings.
+ * The tunnel is whatever protocol the active profile uses; this class only talks to
+ * [TunnelController]. Bring-up retries use Configuration → VPN connection retries and do not
+ * count attempts while the phone has no network at all. During retries the tunnel interface
+ * stays up (traffic is held, not leaked). After the last attempt the tunnel goes down, a
+ * high-priority alert is posted, and a slow background recovery keeps trying — at once when
+ * a network comes back, otherwise with growing pauses.
  */
 class WifiMonitorService : LifecycleService() {
 
     private val app get() = application as WifiVpnApp
     private val wifiMonitor: WifiConnectivityMonitor get() = app.wifiMonitor
+    private val tunnel: TunnelController get() = app.tunnelController
     private var monitorJob: Job? = null
-    /** Polls WireGuard transfer stats while the tunnel is up (feeds UI flow + widgets). */
+    /** Polls transfer stats and tunnel health while the tunnel is up (feeds UI flow + widgets). */
     private var statsPollJob: Job? = null
     /**
      * While Wi‑Fi is up but SSID is still unreadable, keep re-checking so a late
      * trusted name (common after reboot) can turn VPN off.
      */
     private var unknownSsidWatchJob: Job? = null
+    /** Background retries after the configured attempts gave up. */
+    private var recoveryJob: Job? = null
+    private var recoveryRound = 0
+    /** Reconnect after a lost session; cancelled when the network becomes trusted. */
+    private var reconnectJob: Job? = null
     /** How monitoring was started (boot needs a longer SSID resolve window). */
     private var startSource: String = SOURCE_UNKNOWN
-    /** [SystemClock.elapsedRealtime] when the current tunnel session started. */
+    /** [SystemClock.elapsedRealtime] when the current tunnel session became healthy. */
     private var tunnelUpAtElapsedMs: Long = 0L
-    /** [SystemClock.elapsedRealtime] of the last peer-handshake liveness check. */
-    private var lastPeerHealthCheckAtElapsedMs: Long = 0L
-    /** True while a dead-peer reconnect is in progress (avoids overlapping reconnects). */
+    /** [SystemClock.elapsedRealtime] of the last tunnel health check. */
+    private var lastHealthCheckAtElapsedMs: Long = 0L
+    /** When health first turned "pending" while the session was supposed to be up (0 = not). */
+    private var pendingSinceElapsedMs: Long = 0L
+    /** True while a reconnect after a lost session is in progress (avoids overlapping reconnects). */
     private var peerReconnectInFlight: Boolean = false
+    /** True while [bringVpnUpWithRetry] runs; engine failures are then handled inline. */
+    @Volatile
+    private var connectInProgress: Boolean = false
+    /** The last connect ended with a healthy tunnel; an engine failure after that triggers a reconnect. */
+    @Volatile
+    private var sessionEstablished: Boolean = false
     /**
      * Whether this service currently has location access. Without it the platform hides the
      * SSID, BSSID and network id, so trusted Wi‑Fi cannot be recognised.
      */
     @Volatile
     private var locationAccess: Boolean = false
+    @Volatile
+    private var screenInteractive: Boolean = true
     /** Serializes all VPN policy decisions (Wi‑Fi flow + trusted-list updates). */
     private val policyMutex = Mutex()
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    screenInteractive = true
+                    // Show fresh numbers at once; the poll slowed down while the screen was off.
+                    if (tunnel.isUp) restartStatsPolling()
+                }
+                Intent.ACTION_SCREEN_OFF -> screenInteractive = false
+            }
+        }
+    }
+    private var screenReceiverRegistered = false
 
     override fun onCreate() {
         super.onCreate()
         instance = this
+        screenInteractive = wifiMonitor.isScreenInteractive()
         Log.i(TAG, "Service created")
         app.diagnosticLogger.i(CAT_MONITOR, "service created")
     }
@@ -100,7 +148,9 @@ class WifiMonitorService : LifecycleService() {
                 return START_NOT_STICKY
             }
             else -> {
-                val source = intent?.getStringExtra(EXTRA_START_SOURCE) ?: SOURCE_UNKNOWN
+                // A null intent is the system restarting a sticky service after the process died.
+                val source = intent?.getStringExtra(EXTRA_START_SOURCE)
+                    ?: if (intent == null) SOURCE_RESTART else SOURCE_UNKNOWN
                 startMonitoring(source)
             }
         }
@@ -126,6 +176,8 @@ class WifiMonitorService : LifecycleService() {
             message = getString(R.string.notification_monitoring)
         )
         notifyUiSurfaces()
+        registerScreenReceiver()
+        tunnel.networks.start()
         app.diagnosticLogger.i(
             CAT_MONITOR,
             "monitoring started source=$source " +
@@ -154,7 +206,7 @@ class WifiMonitorService : LifecycleService() {
 
             // After phone reboot only: wait for Wi‑Fi / cellular to settle before policy.
             // Manual / tile / widget starts skip this delay.
-            if (source == SOURCE_BOOT) {
+            if (source == SOURCE_BOOT || source == SOURCE_ALWAYS_ON) {
                 app.diagnosticLogger.i(
                     CAT_MONITOR,
                     "boot network settle wait ${BOOT_NETWORK_SETTLE_MS}ms " +
@@ -180,12 +232,20 @@ class WifiMonitorService : LifecycleService() {
                 }
             }
 
+            // A session that dies on its own (OpenVPN ping-restart, IKEv2 error, another VPN app
+            // taking over) is reported by the engine; reconnect without waiting for a health poll.
+            launch {
+                tunnel.status.collect { status ->
+                    if (status.phase != TunnelPhase.FAILED) return@collect
+                    if (connectInProgress || peerReconnectInFlight || !sessionEstablished) return@collect
+                    if (_uiState.value.onTrustedWifi) return@collect
+                    launchReconnect(TunnelErrors.format(status.error))
+                }
+            }
+
             // CRITICAL: Register FLAG_INCLUDE_LOCATION_INFO NetworkCallbacks *before* any
             // policy decision. On Android 12+, getNetworkCapabilities() redacts SSID;
             // only callback payloads (and our cache from them) expose the real name.
-            // Previously we called applyWifiDecision() first and blocked in SSID wait,
-            // so callbacks never registered until stop/start from the UI — matching the
-            // "Wi‑Fi other / VPN on until I reopen the app" bug.
             //
             // First flow emission drives the initial policy (includes boot SSID resolve).
             wifiMonitor.wifiStatusFlow().collectLatest { snap ->
@@ -208,12 +268,22 @@ class WifiMonitorService : LifecycleService() {
     }
 
     private suspend fun applyWifiDecisionLocked(snap: WifiConnectivityMonitor.WifiSnapshot) {
+        // "Up" for policy means a session this service saw become healthy. An engine that is
+        // merely UP may belong to a connect that a newer snapshot cancelled (collectLatest);
+        // treating that as done would leave the monitor waiting forever on a working tunnel.
+        // On trusted Wi‑Fi anything still running (connecting, recovering) must be stopped.
+        val recovering = recoveryJob?.isActive == true
+        val tunnelForPolicy = if (snap.onTrustedWifi) {
+            tunnel.currentStatus().phase != TunnelPhase.DOWN || recovering
+        } else {
+            (tunnel.isUp && sessionEstablished) || recovering
+        }
         when (val decision = WifiPolicy.decide(
             wifiConnected = snap.wifiConnected,
             ssid = snap.ssid,
             onTrustedWifi = snap.onTrustedWifi,
             lastPolicyKey = lastPolicyKey,
-            tunnelUp = app.wireGuardManager.isUp,
+            tunnelUp = tunnelForPolicy,
             peerReconnectInFlight = peerReconnectInFlight
         )) {
             WifiPolicyDecision.RefreshOnly -> {
@@ -223,15 +293,11 @@ class WifiMonitorService : LifecycleService() {
                     wifiConnected = snap.wifiConnected,
                     onTrustedWifi = snap.onTrustedWifi,
                     currentSsid = snap.ssid,
-                    vpnActive = app.wireGuardManager.isUp && hasLivePeerHandshake()
+                    vpnActive = tunnel.isUp && sessionEstablished
                 )
                 _uiState.value = next
                 // Keep transfer polling alive if the tunnel is already up.
-                if (app.wireGuardManager.isUp) {
-                    startStatsPolling()
-                } else {
-                    stopStatsPolling()
-                }
+                if (tunnel.isUp) startStatsPolling() else stopStatsPolling()
                 // VPN may already be on with unknown SSID (post-boot); keep watching for the name.
                 maybeStartUnknownSsidWatch(snap)
                 if (snap.onTrustedWifi) rememberTrustedAssociationIfLive(snap)
@@ -256,16 +322,19 @@ class WifiMonitorService : LifecycleService() {
 
         if (snap.onTrustedWifi) {
             stopUnknownSsidWatch()
+            stopRecovery()
+            cancelReconnect()
             // Persist association → SSID so next boot works while SSID is still redacted.
             rememberTrustedAssociationIfLive(snap)
-            val wasUp = app.wireGuardManager.isUp
-            val result = app.wireGuardManager.setTunnelDown()
+            val wasUp = tunnel.currentStatus().phase != TunnelPhase.DOWN
+            sessionEstablished = false
+            val result = tunnel.down()
             val msg = if (result.isSuccess) {
                 getString(R.string.notification_trusted_wifi)
             } else {
                 getString(
                     R.string.notification_error,
-                    WireGuardManager.formatError(result.exceptionOrNull())
+                    TunnelErrors.format(result.exceptionOrNull())
                 )
             }
             if (wasUp || result.isFailure) {
@@ -279,7 +348,7 @@ class WifiMonitorService : LifecycleService() {
                     app.diagnosticLogger.logException(
                         CAT_VPN,
                         "VPN off (trusted Wi‑Fi) result=failure " +
-                            "error=${WireGuardManager.formatError(result.exceptionOrNull())}",
+                            "error=${TunnelErrors.format(result.exceptionOrNull())}",
                         result.exceptionOrNull()
                     )
                 }
@@ -296,12 +365,12 @@ class WifiMonitorService : LifecycleService() {
             stopStatsPolling()
             notifyUiSurfaces()
         } else {
-            // Peer auto-reconnect owns the tunnel lifecycle — avoid a second concurrent
+            // A running reconnect owns the tunnel lifecycle — avoid a second concurrent
             // bring-up when tear-down fires a network callback.
             if (peerReconnectInFlight) {
                 app.diagnosticLogger.i(
                     CAT_VPN,
-                    "VPN policy deferred — peer reconnect in progress"
+                    "VPN policy deferred — reconnect in progress"
                 )
                 return
             }
@@ -324,10 +393,7 @@ class WifiMonitorService : LifecycleService() {
                 onTrustedWifi = effective.onTrustedWifi,
                 currentSsid = effective.ssid
             )
-            // Live untrusted SSID still worth remembering? No — only trusted.
-            if (effective.onTrustedWifi) {
-                rememberTrustedAssociationIfLive(effective)
-            }
+            stopRecovery()
             bringVpnUpWithRetry(effective)
             // If the name is still missing, keep watching — platform may expose SSID later
             // without a connectivity callback (common after BOOT_COMPLETED).
@@ -349,14 +415,14 @@ class WifiMonitorService : LifecycleService() {
         snap: WifiConnectivityMonitor.WifiSnapshot
     ): WifiConnectivityMonitor.WifiSnapshot {
         if (!SsidPoll.needsSsid(snap.wifiConnected, snap.ssid, snap.hasSsidPermission) ||
-            app.wireGuardManager.isUp
+            tunnel.isUp
         ) {
             return snap
         }
         // The bounded wait is the poller until it finishes. Do not also run the 5s watch.
         stopUnknownSsidWatch()
 
-        val afterRestart = startSource == SOURCE_BOOT || startSource == SOURCE_UPDATE
+        val afterRestart = startSource in RESTART_SOURCES
         val maxWaitMs = SsidPoll.maxWaitMs(afterRestart)
         val resolving = getString(
             if (locationAccess) {
@@ -381,47 +447,54 @@ class WifiMonitorService : LifecycleService() {
                 "(poll ${SsidPoll.RESOLVE_INTERVAL_MS}ms up to ${maxWaitMs}ms source=$startSource)"
         )
 
-        var elapsed = 0L
-        var current = snap
-        while (elapsed < maxWaitMs) {
-            delay(SsidPoll.RESOLVE_INTERVAL_MS)
-            elapsed += SsidPoll.RESOLVE_INTERVAL_MS
-            current = wifiMonitor.snapshot(wifiMonitor.getTrustedSsids())
-            if (!current.wifiConnected) {
-                app.diagnosticLogger.i(
-                    CAT_VPN,
-                    "SSID resolve aborted — Wi‑Fi down after ${elapsed}ms"
-                )
-                return current
+        // An active location request is what lets the platform reveal the name; only while needed.
+        wifiMonitor.requestActiveSsidLocation(true)
+        try {
+            var elapsed = 0L
+            var current = snap
+            while (elapsed < maxWaitMs) {
+                delay(SsidPoll.RESOLVE_INTERVAL_MS)
+                elapsed += SsidPoll.RESOLVE_INTERVAL_MS
+                current = wifiMonitor.snapshot(wifiMonitor.getTrustedSsids())
+                if (!current.wifiConnected) {
+                    app.diagnosticLogger.i(
+                        CAT_VPN,
+                        "SSID resolve aborted — Wi‑Fi down after ${elapsed}ms"
+                    )
+                    return current
+                }
+                if (current.ssid != null) {
+                    app.diagnosticLogger.i(
+                        CAT_VPN,
+                        "SSID resolved after ${elapsed}ms ssid=${LogRedactor.ssid(this, current.ssid)} " +
+                            "trusted=${current.onTrustedWifi} from_cache=${current.ssidFromCache}"
+                    )
+                    return current
+                }
+                if (elapsed % 15_000L == 0L) {
+                    app.diagnosticLogger.i(
+                        CAT_VPN,
+                        "SSID still unknown after ${elapsed}ms — still waiting"
+                    )
+                    // Keep UI/widgets on the resolving message.
+                    updateNotification(resolving)
+                    notifyUiSurfaces()
+                }
             }
-            if (current.ssid != null) {
-                app.diagnosticLogger.i(
-                    CAT_VPN,
-                    "SSID resolved after ${elapsed}ms ssid=${LogRedactor.ssid(this, current.ssid)} " +
-                        "trusted=${current.onTrustedWifi} from_cache=${current.ssidFromCache}"
-                )
-                return current
-            }
-            if (elapsed % 15_000L == 0L) {
-                app.diagnosticLogger.i(
-                    CAT_VPN,
-                    "SSID still unknown after ${elapsed}ms — still waiting"
-                )
-                // Keep UI/widgets on the resolving message.
-                updateNotification(resolving)
-                notifyUiSurfaces()
-            }
+            app.diagnosticLogger.w(
+                CAT_VPN,
+                "SSID still unknown after ${maxWaitMs}ms — failing closed, treating as untrusted"
+            )
+            return current
+        } finally {
+            wifiMonitor.requestActiveSsidLocation(false)
         }
-        app.diagnosticLogger.w(
-            CAT_VPN,
-            "SSID still unknown after ${maxWaitMs}ms — failing closed, treating as untrusted"
-        )
-        return current
     }
 
     /**
      * Continues sampling while Wi‑Fi is up and SSID is unreadable so a late trusted
      * name can turn the VPN off (BOOT_COMPLETED often never re-fires capabilities).
+     * The interval grows the longer the name stays hidden, to save battery.
      */
     private fun maybeStartUnknownSsidWatch(snap: WifiConnectivityMonitor.WifiSnapshot) {
         if (!SsidPoll.needsSsid(snap.wifiConnected, snap.ssid, snap.hasSsidPermission)) {
@@ -433,26 +506,39 @@ class WifiMonitorService : LifecycleService() {
             app.diagnosticLogger.i(
                 CAT_VPN,
                 "SSID still unknown after policy — watching every " +
-                    "${SsidPoll.WATCH_INTERVAL_MS}ms until resolved or Wi‑Fi drops"
+                    "${SsidPoll.WATCH_INTERVAL_MS}ms (slower after ${SsidPoll.WATCH_FAST_PHASE_MS / 1000}s) " +
+                    "until resolved or Wi‑Fi drops"
             )
-            while (true) {
-                delay(SsidPoll.WATCH_INTERVAL_MS)
-                if (!_uiState.value.monitoring) break
-                val latest = wifiMonitor.snapshot(wifiMonitor.getTrustedSsids())
-                if (!latest.wifiConnected) {
-                    app.diagnosticLogger.i(CAT_VPN, "SSID watch end — Wi‑Fi down")
-                    break
+            val started = SystemClock.elapsedRealtime()
+            wifiMonitor.requestActiveSsidLocation(true)
+            var activeLocation = true
+            try {
+                while (true) {
+                    val elapsed = SystemClock.elapsedRealtime() - started
+                    if (activeLocation && elapsed >= SsidPoll.WATCH_FAST_PHASE_MS) {
+                        wifiMonitor.requestActiveSsidLocation(false)
+                        activeLocation = false
+                    }
+                    delay(SsidPoll.watchIntervalMs(elapsed))
+                    if (!_uiState.value.monitoring) break
+                    val latest = wifiMonitor.snapshot(wifiMonitor.getTrustedSsids())
+                    if (!latest.wifiConnected) {
+                        app.diagnosticLogger.i(CAT_VPN, "SSID watch end — Wi‑Fi down")
+                        break
+                    }
+                    if (latest.ssid != null) {
+                        app.diagnosticLogger.i(
+                            CAT_VPN,
+                            "SSID watch resolved ssid=" +
+                                LogRedactor.ssid(this@WifiMonitorService, latest.ssid) +
+                                " trusted=${latest.onTrustedWifi} — re-applying policy"
+                        )
+                        applyWifiDecision(latest)
+                        break
+                    }
                 }
-                if (latest.ssid != null) {
-                    app.diagnosticLogger.i(
-                        CAT_VPN,
-                        "SSID watch resolved ssid=" +
-                            LogRedactor.ssid(this@WifiMonitorService, latest.ssid) +
-                            " trusted=${latest.onTrustedWifi} — re-applying policy"
-                    )
-                    applyWifiDecision(latest)
-                    break
-                }
+            } finally {
+                if (activeLocation) wifiMonitor.requestActiveSsidLocation(false)
             }
         }
     }
@@ -507,38 +593,65 @@ class WifiMonitorService : LifecycleService() {
                 "screen=${if (snap.screenInteractive) "on" else "off"} " +
                 "cellular=${if (snap.cellularConnected) "up" else "down"} " +
                 "transports=${snap.transports.ifEmpty { "none" }} " +
-                "vpn_before=${if (app.wireGuardManager.isUp) "on" else "off"} " +
+                "vpn_before=${if (tunnel.isUp) "on" else "off"} " +
                 "decision=$decision"
         )
     }
 
+    /** Loads and parses the active profile; null (with UI message) when it cannot start. */
+    private suspend fun loadProfileForConnect(): VpnProfile? {
+        val stored = app.configRepository.getActiveProfile()
+        if (stored == null) {
+            val msg = getString(R.string.msg_config_empty)
+            showVpnOffMessage(msg)
+            app.diagnosticLogger.w(CAT_VPN, "VPN on skipped — no profile (state=${app.configRepository.lastConfigState()})")
+            return null
+        }
+        return try {
+            ProfileCodec.parse(stored)
+        } catch (e: ProfileException) {
+            val msg = getString(R.string.msg_config_invalid, e.message.orEmpty())
+            showVpnOffMessage(msg)
+            postVpnFailureAlert(msg)
+            app.diagnosticLogger.w(CAT_VPN, "VPN on skipped — profile invalid proto=${stored.protocol.id}")
+            null
+        }
+    }
+
+    private fun showVpnOffMessage(msg: String) {
+        _uiState.value = _uiState.value.copy(vpnActive = false, message = msg)
+        updateNotification(msg)
+        stopStatsPolling()
+        notifyUiSurfaces()
+    }
+
     /**
-     * Tries to bring VPN up using configured attempt count and delay
+     * Tries to bring the VPN up using the configured attempt count and delay
      * (Configuration → VPN connection retries).
      *
-     * Tunnel interface UP alone is not success — a live peer handshake is required.
-     * If the server is down, each attempt waits for a handshake, then tears down and retries.
+     * An engine reporting "up" is not success — the tunnel must be healthy (a WireGuard
+     * handshake, an OpenVPN push reply and traffic, or IKEv2 CONNECTED). The interface stays
+     * up between attempts, so apps are not silently moved to the underlying network.
+     *
+     * @param attemptsOverride background recovery makes a single attempt per round.
+     * @param force reconnect even when the running tunnel is healthy (the profile changed).
+     * @return true when the tunnel ended up healthy.
      */
-    private suspend fun bringVpnUpWithRetry(snap: WifiConnectivityMonitor.WifiSnapshot) {
+    private suspend fun bringVpnUpWithRetry(
+        snap: WifiConnectivityMonitor.WifiSnapshot,
+        attemptsOverride: Int? = null,
+        force: Boolean = false
+    ): Boolean {
         // A new attempt replaces a previous "gave up" warning. The warning is posted
         // again only if this attempt also ends with the tunnel down.
-        cancelVpnFailureAlert()
-        val config = app.configRepository.getWireGuardConfig()
-        if (config.isBlank()) {
-            val msg = getString(R.string.msg_config_empty)
-            _uiState.value = _uiState.value.copy(vpnActive = false, message = msg)
-            updateNotification(msg)
-            stopStatsPolling()
-            notifyUiSurfaces()
-            app.diagnosticLogger.w(CAT_VPN, "VPN on skipped — WireGuard config empty")
-            return
-        }
+        if (attemptsOverride == null) cancelVpnFailureAlert()
+        val profile = loadProfileForConnect() ?: return false
+        val protocol = profile.protocol
 
-        // Tunnel interface up with a live handshake — healthy, refresh status only.
-        if (app.wireGuardManager.isUp && hasLivePeerHandshake()) {
-            if (tunnelUpAtElapsedMs == 0L) {
-                tunnelUpAtElapsedMs = SystemClock.elapsedRealtime()
-            }
+        // Tunnel up and healthy — refresh status only.
+        if (!force && tunnel.isUp && tunnel.activeProtocol == protocol && tunnel.health() == Health.Healthy) {
+            if (tunnelUpAtElapsedMs == 0L) tunnelUpAtElapsedMs = SystemClock.elapsedRealtime()
+            sessionEstablished = true
             val msg = successMessage(snap)
             _uiState.value = _uiState.value.copy(vpnActive = true, message = msg)
             updateNotification(msg)
@@ -547,152 +660,150 @@ class WifiMonitorService : LifecycleService() {
             notifyUiSurfaces()
             app.diagnosticLogger.i(
                 CAT_VPN,
-                "VPN already on with live handshake — no reconnect " +
+                "proto=${protocol.id} VPN already on and healthy — no reconnect " +
                     "(wifi=${if (snap.wifiConnected) "up" else "down"} " +
                     "ssid=${LogRedactor.ssid(this, snap.ssid)} " +
                     "cellular=${if (snap.cellularConnected) "up" else "down"})"
             )
-            return
+            return true
         }
 
-        // Interface up but peer dead / never handshaked — recycle before the retry loop.
-        if (app.wireGuardManager.isUp) {
-            app.diagnosticLogger.w(
-                CAT_VPN,
-                "VPN interface up but peer not live — tearing down before retry loop"
-            )
-            app.wireGuardManager.setTunnelDown()
-            app.wireGuardManager.clearTransferStats()
-            stopStatsPolling()
-        }
+        connectInProgress = true
+        sessionEstablished = false
+        stopStatsPolling()
+        try {
+            val maxAttempts = attemptsOverride ?: app.configRepository.getVpnRetryAttempts()
+            val delayMs = app.configRepository.getVpnRetryDelaySeconds() * 1000L
+            val excluded = app.configRepository.getExcludedApps()
+            val waitMs = connectWaitMs(protocol)
+            var lastError: Throwable? = null
 
-        val maxAttempts = app.configRepository.getVpnRetryAttempts()
-        val delayMs = app.configRepository.getVpnRetryDelaySeconds() * 1000L
-        val excluded = app.configRepository.getExcludedApps()
-        var lastError: Throwable? = null
-
-        app.diagnosticLogger.i(
-            CAT_VPN,
-            "VPN connect starting maxAttempts=$maxAttempts delaySec=${delayMs / 1000} " +
-                "handshakeWaitSec=${PEER_HANDSHAKE_WAIT_MS / 1000} " +
-                "excludedApps=${excluded.size} " +
-                "reason=${if (!snap.wifiConnected) "no_wifi" else "untrusted_wifi"} " +
-                "config ${DiagnosticSupport.configFingerprint(this, config)}"
-        )
-
-        for (attempt in 1..maxAttempts) {
-            val progressMsg = if (attempt == 1) {
-                getString(R.string.vpn_connecting)
-            } else {
-                getString(R.string.vpn_retry_attempt, attempt, maxAttempts)
-            }
-            // Push connecting / retry text to main UI (uiState), notification, and widgets.
-            _uiState.value = _uiState.value.copy(vpnActive = false, message = progressMsg)
-            updateNotification(progressMsg)
-            notifyUiSurfaces()
-            Log.i(TAG, "VPN connect attempt $attempt/$maxAttempts (delay=${delayMs}ms)")
             app.diagnosticLogger.i(
                 CAT_VPN,
-                "tunnel connect attempt=$attempt/$maxAttempts"
+                "proto=${protocol.id} VPN connect starting maxAttempts=$maxAttempts " +
+                    "delaySec=${delayMs / 1000} healthWaitSec=${waitMs / 1000} " +
+                    "excludedApps=${if (protocol.usesAppTun) excluded.size else 0} " +
+                    "reason=${if (!snap.wifiConnected) "no_wifi" else "untrusted_wifi"} " +
+                    "recovery=${attemptsOverride != null} " +
+                    "config ${DiagnosticSupport.profileFingerprint(this, profile)}"
             )
 
-            val result = app.wireGuardManager.setTunnelUp(config, excluded)
-            if (result.isSuccess) {
-                // Provisional session clock until handshake succeeds (or attempt fails).
-                tunnelUpAtElapsedMs = SystemClock.elapsedRealtime()
+            for (attempt in 1..maxAttempts) {
+                awaitUnderlyingNetwork()
+                val progressMsg = if (attempt == 1) {
+                    getString(R.string.vpn_connecting)
+                } else {
+                    getString(R.string.vpn_retry_attempt, attempt, maxAttempts)
+                }
+                // Push connecting / retry text to main UI (uiState), notification, and widgets.
+                _uiState.value = _uiState.value.copy(vpnActive = false, message = progressMsg)
+                updateNotification(progressMsg)
+                notifyUiSurfaces()
+                Log.i(TAG, "VPN connect attempt $attempt/$maxAttempts (delay=${delayMs}ms)")
                 app.diagnosticLogger.i(
                     CAT_VPN,
-                    "tunnel UP attempt=$attempt/$maxAttempts — waiting for peer handshake " +
-                        "(up to ${PEER_HANDSHAKE_WAIT_MS / 1000}s)"
-                )
-                if (awaitPeerHandshake()) {
-                    tunnelUpAtElapsedMs = SystemClock.elapsedRealtime()
-                    lastPeerHealthCheckAtElapsedMs = tunnelUpAtElapsedMs
-                    val msg = successMessage(snap)
-                    _uiState.value = _uiState.value.copy(vpnActive = true, message = msg)
-                    updateNotification(msg)
-                    cancelVpnFailureAlert()
-                    startStatsPolling()
-                    notifyUiSurfaces()
-                    Log.i(TAG, "VPN up with handshake on attempt $attempt")
-                    app.diagnosticLogger.i(
-                        CAT_VPN,
-                        "tunnel connect SUCCESS attempt=$attempt/$maxAttempts " +
-                            "vpn=on peer=handshake_ok"
-                    )
-                    return
-                }
-                // Server down / peer silent: interface was UP but no handshake.
-                lastError = IllegalStateException(getString(R.string.vpn_handshake_timeout))
-                app.diagnosticLogger.w(
-                    CAT_VPN,
-                    "tunnel connect FAILED attempt=$attempt/$maxAttempts " +
-                        "error=no peer handshake within ${PEER_HANDSHAKE_WAIT_MS / 1000}s"
-                )
-                app.wireGuardManager.setTunnelDown()
-                app.wireGuardManager.clearTransferStats()
-            } else {
-                lastError = result.exceptionOrNull()
-                val errText = WireGuardManager.formatError(lastError)
-                Log.w(TAG, "VPN attempt $attempt failed: $errText")
-                app.diagnosticLogger.w(
-                    CAT_VPN,
-                    "tunnel connect FAILED attempt=$attempt/$maxAttempts error=$errText"
+                    "proto=${protocol.id} tunnel connect attempt=$attempt/$maxAttempts"
                 )
 
-                if (app.wireGuardManager.isNonRetryable(lastError)) {
-                    Log.w(TAG, "Non-retryable error — stopping retries")
+                val result = tunnel.up(profile, excluded)
+                if (result.isSuccess) {
+                    val health = awaitHealthy(protocol, waitMs)
+                    if (health == null) {
+                        tunnelUpAtElapsedMs = SystemClock.elapsedRealtime()
+                        lastHealthCheckAtElapsedMs = tunnelUpAtElapsedMs
+                        pendingSinceElapsedMs = 0L
+                        sessionEstablished = true
+                        recoveryRound = 0
+                        val msg = successMessage(snap)
+                        _uiState.value = _uiState.value.copy(vpnActive = true, message = msg)
+                        updateNotification(msg)
+                        cancelVpnFailureAlert()
+                        startStatsPolling()
+                        notifyUiSurfaces()
+                        Log.i(TAG, "VPN healthy on attempt $attempt")
+                        app.diagnosticLogger.i(
+                            CAT_VPN,
+                            "proto=${protocol.id} tunnel connect SUCCESS attempt=$attempt/$maxAttempts vpn=on"
+                        )
+                        return true
+                    }
+                    lastError = health
                     app.diagnosticLogger.w(
                         CAT_VPN,
-                        "non-retryable error — stopping retries error=$errText"
+                        "proto=${protocol.id} tunnel connect FAILED attempt=$attempt/$maxAttempts " +
+                            "error=${TunnelErrors.format(health)}"
                     )
-                    break
+                    if (TunnelErrors.isNonRetryable(health)) break
+                } else {
+                    lastError = result.exceptionOrNull()
+                    val errText = TunnelErrors.format(lastError)
+                    Log.w(TAG, "VPN attempt $attempt failed: $errText")
+                    app.diagnosticLogger.w(
+                        CAT_VPN,
+                        "proto=${protocol.id} tunnel connect FAILED attempt=$attempt/$maxAttempts error=$errText"
+                    )
+                    if (TunnelErrors.isNonRetryable(lastError)) {
+                        Log.w(TAG, "Non-retryable error — stopping retries")
+                        app.diagnosticLogger.w(
+                            CAT_VPN,
+                            "non-retryable error — stopping retries error=$errText"
+                        )
+                        break
+                    }
                 }
-            }
 
-            if (attempt < maxAttempts) {
-                val waitMsg = getString(
-                    R.string.vpn_retrying,
-                    attempt,
-                    maxAttempts,
-                    (delayMs / 1000L).toInt()
-                )
-                _uiState.value = _uiState.value.copy(vpnActive = false, message = waitMsg)
-                updateNotification(waitMsg)
-                notifyUiSurfaces()
-                app.diagnosticLogger.i(
-                    CAT_VPN,
-                    "retry scheduled attempt=${attempt + 1}/$maxAttempts " +
-                        "waitSec=${delayMs / 1000}"
-                )
-                try {
-                    delay(delayMs)
-                } catch (e: CancellationException) {
-                    Log.i(TAG, "VPN retry cancelled (network decision changed)")
+                if (attempt < maxAttempts) {
+                    val waitMsg = getString(
+                        R.string.vpn_retrying,
+                        attempt,
+                        maxAttempts,
+                        (delayMs / 1000L).toInt()
+                    )
+                    _uiState.value = _uiState.value.copy(vpnActive = false, message = waitMsg)
+                    updateNotification(waitMsg)
+                    notifyUiSurfaces()
                     app.diagnosticLogger.i(
                         CAT_VPN,
-                        "tunnel connect cancelled (network decision changed) " +
-                            "after attempt=$attempt/$maxAttempts"
+                        "retry scheduled attempt=${attempt + 1}/$maxAttempts " +
+                            "waitSec=${delayMs / 1000}"
                     )
-                    throw e
+                    try {
+                        // A network coming back ends the pause early: that is the moment to retry.
+                        withTimeoutOrNull(delayMs) { tunnel.networks.changes.first() }
+                    } catch (e: CancellationException) {
+                        Log.i(TAG, "VPN retry cancelled (network decision changed)")
+                        app.diagnosticLogger.i(
+                            CAT_VPN,
+                            "tunnel connect cancelled (network decision changed) " +
+                                "after attempt=$attempt/$maxAttempts"
+                        )
+                        throw e
+                    }
                 }
             }
-        }
 
-        val finalMsg = if (
-            LocalNetwork.blocksConfig(this, app.wireGuardManager.parseConfig(config).getOrNull())
-        ) {
-            app.diagnosticLogger.w(
-                CAT_VPN,
-                "connect failures likely caused by missing ACCESS_LOCAL_NETWORK (LAN peer endpoint)"
-            )
-            getString(R.string.vpn_connect_failed_local_network)
-        } else {
-            getString(
-                R.string.vpn_connect_failed,
-                maxAttempts,
-                WireGuardManager.formatError(lastError)
-            )
+            giveUp(profile, maxAttempts, lastError, attemptsOverride != null)
+            return false
+        } finally {
+            connectInProgress = false
+        }
+    }
+
+    /** Last attempt failed: tunnel down, high-priority alert, then slow background recovery. */
+    private suspend fun giveUp(profile: VpnProfile, attempts: Int, lastError: Throwable?, fromRecovery: Boolean) {
+        sessionEstablished = false
+        tunnel.down()
+        val finalMsg = when {
+            profile is VpnProfile.WireGuard && LocalNetwork.blocksConfig(this, profile.config) -> {
+                app.diagnosticLogger.w(
+                    CAT_VPN,
+                    "connect failures likely caused by missing ACCESS_LOCAL_NETWORK (LAN peer endpoint)"
+                )
+                getString(R.string.vpn_connect_failed_local_network)
+            }
+            profile is VpnProfile.OpenVpn && LocalNetwork.blocksOpenVpn(this, profile.config) ->
+                getString(R.string.vpn_connect_failed_local_network)
+            else -> getString(R.string.vpn_connect_failed, attempts, TunnelErrors.format(lastError))
         }
         _uiState.value = _uiState.value.copy(vpnActive = false, message = finalMsg)
         updateNotification(finalMsg)
@@ -702,10 +813,145 @@ class WifiMonitorService : LifecycleService() {
         Log.e(TAG, finalMsg)
         app.diagnosticLogger.logException(
             CAT_VPN,
-            "tunnel connect GAVE UP after attempts vpn=off " +
-                "error=${WireGuardManager.formatError(lastError)}",
+            "proto=${profile.protocol.id} tunnel connect GAVE UP after attempts vpn=off " +
+                "error=${TunnelErrors.format(lastError)}",
             lastError
         )
+        if (!TunnelErrors.isNonRetryable(lastError)) {
+            startRecovery(fromRecovery)
+        } else {
+            app.diagnosticLogger.i(CAT_VPN, "no background recovery — the error needs user action")
+        }
+    }
+
+    /**
+     * After giving up: retry once per round, immediately when a network appears or becomes
+     * validated, otherwise after a growing pause. Ends on trusted Wi‑Fi, stop, or success.
+     */
+    private fun startRecovery(continuing: Boolean) {
+        if (!continuing) recoveryRound = 0
+        if (recoveryJob?.isActive == true) return
+        recoveryJob = lifecycleScope.launch {
+            while (isActive && _uiState.value.monitoring) {
+                val pause = RECOVERY_BACKOFF_MS[recoveryRound.coerceAtMost(RECOVERY_BACKOFF_MS.size - 1)]
+                app.diagnosticLogger.i(
+                    CAT_VPN,
+                    "recovery round=${recoveryRound + 1} waits up to ${pause / 1000}s or for a network change"
+                )
+                withTimeoutOrNull(pause) { tunnel.networks.changes.first() }
+                recoveryRound++
+                val latest = wifiMonitor.snapshot(wifiMonitor.getTrustedSsids())
+                if (latest.onTrustedWifi) break
+                if (peerReconnectInFlight || connectInProgress) continue
+                lastPolicyKey = null
+                if (bringVpnUpWithRetry(latest, attemptsOverride = 1)) break
+            }
+        }
+    }
+
+    private fun stopRecovery() {
+        recoveryJob?.cancel()
+        recoveryJob = null
+    }
+
+    private fun launchReconnect(reason: String, force: Boolean = false) {
+        if (reconnectJob?.isActive == true || peerReconnectInFlight) return
+        reconnectJob = lifecycleScope.launch { reconnectTunnel(reason, force) }
+    }
+
+    private fun cancelReconnect() {
+        val job = reconnectJob ?: return
+        reconnectJob = null
+        job.cancel()
+        peerReconnectInFlight = false
+    }
+
+    /** Configuration saved or cleared the profile: replace (or remove) the running tunnel. */
+    fun onProfileChanged() {
+        lifecycleScope.launch {
+            if (!_uiState.value.monitoring) return@launch
+            stopRecovery()
+            cancelReconnect()
+            if (app.configRepository.getActiveProfile() == null) {
+                app.diagnosticLogger.i(CAT_VPN, "profile cleared while monitoring — tunnel down")
+                sessionEstablished = false
+                stopStatsPolling()
+                tunnel.down()
+                showVpnOffMessage(getString(R.string.msg_config_empty))
+                return@launch
+            }
+            if (_uiState.value.onTrustedWifi) return@launch
+            app.diagnosticLogger.i(CAT_VPN, "profile changed while monitoring — reconnecting")
+            launchReconnect(getString(R.string.vpn_profile_changed), force = true)
+        }
+    }
+
+    /** Waits (without using up an attempt) until a non-VPN network with Internet exists. */
+    private suspend fun awaitUnderlyingNetwork() {
+        val networks = tunnel.networks
+        if (networks.available.value) return
+        // Network callbacks arrive asynchronously right after registration.
+        if (withTimeoutOrNull(NETWORK_SETTLE_MS) { networks.available.first { it } } != null) return
+        val msg = getString(R.string.vpn_waiting_for_network)
+        _uiState.value = _uiState.value.copy(vpnActive = false, message = msg)
+        updateNotification(msg)
+        notifyUiSurfaces()
+        app.diagnosticLogger.i(CAT_VPN, "no usable network — waiting before the next attempt")
+        networks.available.first { it }
+        app.diagnosticLogger.i(CAT_VPN, "network available — connecting")
+    }
+
+    /**
+     * Polls engine health until it is [Health.Healthy]. Returns null on success, or the reason
+     * the attempt failed. WireGuard gets a nudge so the first handshake does not wait for app
+     * traffic.
+     */
+    private suspend fun awaitHealthy(protocol: VpnProtocol, waitMs: Long): Throwable? {
+        val started = SystemClock.elapsedRealtime()
+        var nudgedAt = 0L
+        while (true) {
+            val elapsed = SystemClock.elapsedRealtime() - started
+            if (elapsed >= waitMs) break
+            val status = tunnel.currentStatus()
+            if (status.phase == TunnelPhase.FAILED) {
+                return status.error
+                    ?: TunnelException("SESSION_FAILED", getString(R.string.vpn_session_failed), retryable = true)
+            }
+            if (status.phase == TunnelPhase.DOWN) {
+                app.diagnosticLogger.w(CAT_VPN, "health wait aborted — tunnel down")
+                return TunnelException("SESSION_FAILED", getString(R.string.vpn_session_failed), retryable = true)
+            }
+            if (tunnel.health() == Health.Healthy) {
+                app.diagnosticLogger.i(CAT_VPN, "proto=${protocol.id} tunnel healthy afterWaitMs=$elapsed")
+                return null
+            }
+            if (protocol == VpnProtocol.WIREGUARD && status.phase == TunnelPhase.UP &&
+                (nudgedAt == 0L || SystemClock.elapsedRealtime() - nudgedAt >= NUDGE_INTERVAL_MS)
+            ) {
+                tunnel.nudge()
+                nudgedAt = SystemClock.elapsedRealtime()
+            }
+            val remainSec = ((waitMs - elapsed) / 1000L).toInt().coerceAtLeast(1)
+            val msg = getString(
+                if (protocol.hasHandshake) R.string.vpn_waiting_handshake else R.string.vpn_waiting_server,
+                remainSec
+            )
+            _uiState.value = _uiState.value.copy(vpnActive = false, message = msg)
+            updateNotification(msg)
+            notifyUiSurfaces()
+            delay(HEALTH_POLL_MS)
+        }
+        return TunnelException(
+            if (protocol.hasHandshake) "NO_HANDSHAKE" else "NOT_CONNECTED",
+            getString(if (protocol.hasHandshake) R.string.vpn_handshake_timeout else R.string.vpn_server_timeout),
+            retryable = true
+        )
+    }
+
+    private fun connectWaitMs(protocol: VpnProtocol): Long = when (protocol) {
+        VpnProtocol.WIREGUARD -> WIREGUARD_CONNECT_WAIT_MS
+        VpnProtocol.OPENVPN -> OPENVPN_CONNECT_WAIT_MS
+        VpnProtocol.IPSEC -> IPSEC_CONNECT_WAIT_MS
     }
 
     private fun successMessage(snap: WifiConnectivityMonitor.WifiSnapshot): String {
@@ -715,121 +961,31 @@ class WifiMonitorService : LifecycleService() {
         }
     }
 
-    /**
-     * True when the newest peer handshake is present and younger than the dead threshold.
-     */
-    private suspend fun hasLivePeerHandshake(): Boolean {
-        val stats = app.wireGuardManager.transferStats.value
-            ?: app.wireGuardManager.refreshTransferStats()
-        return hasLivePeerHandshake(stats)
-    }
-
-    private fun hasLivePeerHandshake(stats: TunnelTransferStats?): Boolean {
-        val hs = stats?.latestHandshakeEpochMillis ?: 0L
-        if (hs <= 0L) return false
-        val age = (System.currentTimeMillis() - hs).coerceAtLeast(0L)
-        return age < PEER_DEAD_HANDSHAKE_AGE_MS
-    }
-
-    /**
-     * After tunnel interface is UP, poll until a peer handshake appears or [PEER_HANDSHAKE_WAIT_MS].
-     * Updates UI/widgets with remaining wait so users see progress when the server is down.
-     */
-    private suspend fun awaitPeerHandshake(): Boolean {
-        val started = SystemClock.elapsedRealtime()
-        while (true) {
-            val elapsed = SystemClock.elapsedRealtime() - started
-            if (elapsed >= PEER_HANDSHAKE_WAIT_MS) break
-            if (!app.wireGuardManager.isUp) {
-                app.diagnosticLogger.w(CAT_VPN, "handshake wait aborted — tunnel down")
-                return false
-            }
-            val stats = app.wireGuardManager.refreshTransferStats()
-            if (hasLivePeerHandshake(stats)) {
-                val ageSec = handshakeAgeMs(stats) / 1000L
-                app.diagnosticLogger.i(
-                    CAT_VPN,
-                    "peer handshake OK ageSec=$ageSec afterWaitMs=$elapsed"
-                )
-                return true
-            }
-            val remainSec =
-                ((PEER_HANDSHAKE_WAIT_MS - elapsed) / 1000L).toInt().coerceAtLeast(1)
-            val msg = getString(R.string.vpn_waiting_handshake, remainSec)
-            _uiState.value = _uiState.value.copy(vpnActive = false, message = msg)
-            updateNotification(msg)
-            notifyUiSurfaces()
-            delay(PEER_HANDSHAKE_POLL_MS)
-        }
-        return false
-    }
-
-    /**
-     * Age of the newest peer handshake in ms.
-     * If WireGuard has never completed a handshake, uses time since this tunnel session started.
-     */
-    private fun handshakeAgeMs(stats: TunnelTransferStats?): Long {
-        val hs = stats?.latestHandshakeEpochMillis ?: 0L
-        if (hs > 0L) {
-            return (System.currentTimeMillis() - hs).coerceAtLeast(0L)
-        }
-        if (tunnelUpAtElapsedMs <= 0L) return 0L
-        return (SystemClock.elapsedRealtime() - tunnelUpAtElapsedMs).coerceAtLeast(0L)
-    }
-
-    /**
-     * Peer is considered dead when the tunnel has been up long enough and the latest
-     * handshake is older than [PEER_DEAD_HANDSHAKE_AGE_MS] (or never completed).
-     */
-    private fun isPeerUnreachable(stats: TunnelTransferStats?): Boolean {
-        if (!app.wireGuardManager.isUp) return false
-        val upForMs = SystemClock.elapsedRealtime() - tunnelUpAtElapsedMs
-        // Grace after bring-up: allow the post-connect handshake wait window first.
-        if (upForMs < PEER_HANDSHAKE_WAIT_MS) return false
-        return !hasLivePeerHandshake(stats)
-    }
-
-    private fun peerUnreachableMessage(stats: TunnelTransferStats?): String {
-        val hs = stats?.latestHandshakeEpochMillis ?: 0L
-        if (hs <= 0L) {
-            return getString(R.string.vpn_peer_unreachable_never)
-        }
-        val ageMin = (handshakeAgeMs(stats) / 60_000L).toInt().coerceAtLeast(1)
-        return getString(R.string.vpn_peer_unreachable, ageMin)
-    }
-
-    private fun peerHealthCheckDue(): Boolean {
+    private fun healthCheckDue(): Boolean {
         val now = SystemClock.elapsedRealtime()
-        if (now - lastPeerHealthCheckAtElapsedMs < PEER_HEALTH_CHECK_MS) return false
-        lastPeerHealthCheckAtElapsedMs = now
+        if (now - lastHealthCheckAtElapsedMs < PEER_HEALTH_CHECK_MS) return false
+        lastHealthCheckAtElapsedMs = now
         return true
     }
 
     /**
-     * Tear down a tunnel whose peer looks dead and reconnect using Configuration
-     * retry settings. Updates main UI, notification, and widgets with an explicit status.
-     * Called from the stats poll loop; returns after reconnect attempt finishes.
+     * The session was up and is now lost (dead peer, ping-restart, platform error, revoked).
+     * Reconnect with the Configuration retry settings; the tunnel interface is replaced, not
+     * torn down first, so traffic does not leak in between.
      */
-    private suspend fun reconnectForDeadPeer(stats: TunnelTransferStats?) {
+    private suspend fun reconnectTunnel(reason: String, force: Boolean = false) {
         if (peerReconnectInFlight) return
         peerReconnectInFlight = true
         try {
-            val ageMs = handshakeAgeMs(stats)
-            val msg = peerUnreachableMessage(stats)
-            Log.w(TAG, "Peer unreachable (handshakeAgeMs=$ageMs) — reconnecting")
+            Log.w(TAG, "Tunnel lost ($reason) — reconnecting")
             app.diagnosticLogger.w(
                 CAT_VPN,
-                "peer unreachable handshakeAgeSec=${ageMs / 1000} " +
-                    "thresholdSec=${PEER_DEAD_HANDSHAKE_AGE_MS / 1000} — auto-reconnect"
+                "proto=${tunnel.activeProtocol?.id} session lost reason=\"$reason\" — auto-reconnect"
             )
+            stopStatsPolling()
+            sessionEstablished = false
 
-            // Detach this poll job so startStatsPolling can start a new one after UP.
-            statsPollJob = null
-            // Bring the tunnel down first so widgets do not keep showing transfer stats.
-            app.wireGuardManager.setTunnelDown()
-            app.wireGuardManager.clearTransferStats()
-
-            // Explicit status on main UI / notification / widgets.
+            val msg = getString(R.string.vpn_session_lost, reason)
             _uiState.value = _uiState.value.copy(vpnActive = false, message = msg)
             updateNotification(msg)
             notifyUiSurfaces()
@@ -837,22 +993,22 @@ class WifiMonitorService : LifecycleService() {
             val trusted = app.configRepository.getTrustedWifiSsids()
             val snap = wifiMonitor.snapshot(trusted)
             if (snap.onTrustedWifi) {
-                app.diagnosticLogger.i(
-                    CAT_VPN,
-                    "peer reconnect aborted — now on trusted Wi‑Fi"
-                )
+                app.diagnosticLogger.i(CAT_VPN, "reconnect aborted — now on trusted Wi‑Fi")
+                peerReconnectInFlight = false
+                reconnectJob = null
                 lastPolicyKey = null
                 applyWifiDecision(snap)
                 return
             }
 
-            // Keep the peer-unreachable line visible briefly, then use normal connect progress
-            // (with per-attempt handshake wait + configured retries).
+            // Keep the lost-session line visible briefly, then use normal connect progress.
             delay(PEER_UNREACHABLE_STATUS_HOLD_MS)
             lastPolicyKey = null
-            bringVpnUpWithRetry(snap)
+            bringVpnUpWithRetry(snap, force = force)
         } finally {
-            peerReconnectInFlight = false
+            // A newer reconnect may already own the flag after this one was cancelled.
+            val current = currentCoroutineContext()[Job]
+            if (reconnectJob == null || reconnectJob === current) peerReconnectInFlight = false
         }
     }
 
@@ -860,13 +1016,18 @@ class WifiMonitorService : LifecycleService() {
         monitorJob?.cancel()
         monitorJob = null
         stopUnknownSsidWatch()
+        stopRecovery()
+        cancelReconnect()
         stopStatsPolling()
         peerReconnectInFlight = false
+        sessionEstablished = false
         lastPolicyKey = null
         lastNotificationContent = null
         startSource = SOURCE_UNKNOWN
-        val wasUp = app.wireGuardManager.isUp
-        val downResult = app.wireGuardManager.setTunnelDown()
+        val wasUp = tunnel.currentStatus().phase != TunnelPhase.DOWN
+        val downResult = tunnel.down()
+        tunnel.networks.stop()
+        unregisterScreenReceiver()
         app.configRepository.setMonitoringEnabled(false)
         val snap = wifiMonitor.snapshot(app.configRepository.getTrustedWifiSsids())
         val stoppedMsg = getString(R.string.notification_monitoring_stopped)
@@ -892,57 +1053,99 @@ class WifiMonitorService : LifecycleService() {
     }
 
     /**
-     * While the tunnel is up (foreground notification is showing), poll WireGuard
-     * transfer counters so [WireGuardManager.transferStats] and home widgets stay current.
-     * Also periodically evaluates peer liveness from the latest handshake.
+     * While the tunnel is up (foreground notification is showing), poll transfer counters so
+     * [TunnelController.transferStats] and home widgets stay current, and check health.
+     *
+     * Battery: every 2 s only while the screen is on and the protocol has counters; with the
+     * screen off (or for IKEv2) only at the health-check interval, and widgets are not redrawn.
      * MainActivity also polls while visible for snappier speed updates.
      */
     private fun startStatsPolling() {
         if (statsPollJob?.isActive == true) return
-        // Do not reset tunnelUpAtElapsedMs here — that is set only on successful connect /
-        // live-handshake refresh so peer-dead grace is not extended by poll restarts.
-        if (lastPeerHealthCheckAtElapsedMs == 0L) {
-            lastPeerHealthCheckAtElapsedMs = SystemClock.elapsedRealtime()
+        if (lastHealthCheckAtElapsedMs == 0L) {
+            lastHealthCheckAtElapsedMs = SystemClock.elapsedRealtime()
         }
         statsPollJob = lifecycleScope.launch {
             // Immediate sample so widgets/UI are not empty for a full interval.
-            app.wireGuardManager.refreshTransferStats()
-            StatusWidgets.updateAll(this@WifiMonitorService)
-            var exitedForPeerReconnect = false
+            tunnel.refreshTransferStats()
+            if (screenInteractive) StatusWidgets.updateAll(this@WifiMonitorService)
             try {
                 while (true) {
-                    delay(STATS_POLL_MS)
-                    if (!app.wireGuardManager.isUp) break
-                    val stats = app.wireGuardManager.refreshTransferStats()
-                    // Push-only widgets: refresh totals / handshake while VPN stays up.
-                    StatusWidgets.updateAll(this@WifiMonitorService)
+                    val fast = screenInteractive && tunnel.activeProtocol?.hasTransferCounters == true
+                    delay(if (fast) STATS_POLL_MS else PEER_HEALTH_CHECK_MS)
+                    if (tunnel.currentStatus().phase == TunnelPhase.DOWN) break
+                    tunnel.refreshTransferStats()
+                    // Push-only widgets: refresh totals / handshake while VPN stays up and visible.
+                    if (screenInteractive) StatusWidgets.updateAll(this@WifiMonitorService)
 
-                    if (!peerReconnectInFlight &&
-                        peerHealthCheckDue() &&
-                        isPeerUnreachable(stats)
-                    ) {
-                        exitedForPeerReconnect = true
-                        reconnectForDeadPeer(stats)
-                        // reconnectForDeadPeer starts a new poll job on success; do not clear here.
-                        break
+                    if (!peerReconnectInFlight && !connectInProgress && healthCheckDue()) {
+                        val reason = unhealthyReason()
+                        if (reason != null) {
+                            launchReconnect(reason)
+                            break
+                        }
                     }
                 }
             } finally {
-                // Peer reconnect already cleared stats and may have started a new poll job.
-                if (!exitedForPeerReconnect) {
-                    app.wireGuardManager.clearTransferStats()
-                    StatusWidgets.updateAllSoon(this@WifiMonitorService)
-                }
+                tunnel.clearTransferStats()
+                StatusWidgets.updateAllSoon(this@WifiMonitorService)
             }
         }
+    }
+
+    /** Null while healthy or idle; otherwise why the session should be replaced. */
+    private suspend fun unhealthyReason(): String? {
+        val now = SystemClock.elapsedRealtime()
+        // Grace after bring-up: the connect wait already covered the first moments.
+        if (now - tunnelUpAtElapsedMs < WIREGUARD_CONNECT_WAIT_MS) return null
+        return when (val health = tunnel.health()) {
+            is Health.Unhealthy -> health.reason
+            Health.Pending -> {
+                if (pendingSinceElapsedMs == 0L) pendingSinceElapsedMs = now
+                if (now - pendingSinceElapsedMs >= PENDING_GIVE_UP_MS) {
+                    getString(R.string.vpn_session_stalled)
+                } else {
+                    null
+                }
+            }
+            else -> {
+                pendingSinceElapsedMs = 0L
+                null
+            }
+        }
+    }
+
+    private fun restartStatsPolling() {
+        statsPollJob?.cancel()
+        statsPollJob = null
+        if (sessionEstablished) startStatsPolling()
     }
 
     private fun stopStatsPolling() {
         statsPollJob?.cancel()
         statsPollJob = null
         tunnelUpAtElapsedMs = 0L
-        lastPeerHealthCheckAtElapsedMs = 0L
-        app.wireGuardManager.clearTransferStats()
+        lastHealthCheckAtElapsedMs = 0L
+        pendingSinceElapsedMs = 0L
+        tunnel.clearTransferStats()
+    }
+
+    private fun registerScreenReceiver() {
+        if (screenReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        screenReceiverRegistered = true
+        screenInteractive = wifiMonitor.isScreenInteractive()
+    }
+
+    private fun unregisterScreenReceiver() {
+        if (!screenReceiverRegistered) return
+        quietly { unregisterReceiver(screenReceiver) }
+        screenReceiverRegistered = false
     }
 
     private fun startAsForeground(content: String, source: String) {
@@ -976,9 +1179,7 @@ class WifiMonitorService : LifecycleService() {
                 locationAndSpecial
             )
             // API 29–33 accept the type from the background but still withhold location.
-            val fromBackground = source == SOURCE_BOOT ||
-                source == SOURCE_UPDATE ||
-                source == SOURCE_UNKNOWN
+            val fromBackground = source in BACKGROUND_SOURCES
             locationAccess = !fromBackground || BackgroundLocation.isGranted(this)
         } catch (e: SecurityException) {
             Log.w(TAG, "FGS location type rejected, falling back to specialUse: ${e.message}")
@@ -1043,7 +1244,7 @@ class WifiMonitorService : LifecycleService() {
      *
      * Cleared when a new attempt starts, the tunnel comes up, the network is trusted,
      * or monitoring stops. Not cleared from [onDestroy]: the warning should outlive
-     * the process.
+     * the process. Background recovery rounds update it silently (only alert once).
      *
      * [VPN_FAILURE_CONTENT_REQUEST] is not 0, 1, or 2. Those PendingIntents belong to
      * the ongoing notification and the Quick Settings tile. PendingIntent identity
@@ -1088,6 +1289,7 @@ class WifiMonitorService : LifecycleService() {
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setContentIntent(openApp)
             .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_ERROR)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -1112,7 +1314,7 @@ class WifiMonitorService : LifecycleService() {
     private fun updateNotification(content: String) {
         if (content == lastNotificationContent) return
         lastNotificationContent = content
-        val nm = getSystemService(NOTIFICATION_SERVICE) as android.app.NotificationManager
+        val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         nm.notify(WifiVpnApp.NOTIFICATION_ID, buildNotification(content))
     }
 
@@ -1158,7 +1360,10 @@ class WifiMonitorService : LifecycleService() {
 
     override fun onDestroy() {
         monitorJob?.cancel()
+        stopRecovery()
+        cancelReconnect()
         stopStatsPolling()
+        unregisterScreenReceiver()
         if (instance === this) instance = null
         app.diagnosticLogger.i(CAT_MONITOR, "service destroyed")
         super.onDestroy()
@@ -1195,7 +1400,15 @@ class WifiMonitorService : LifecycleService() {
         const val SOURCE_BOOT = "boot"
         /** Restored after app update (MY_PACKAGE_REPLACED) when monitoring was on. */
         const val SOURCE_UPDATE = "update"
+        /** The system started the VPN service as the Always-on VPN. */
+        const val SOURCE_ALWAYS_ON = "always_on"
+        /** The system restarted the sticky service after the process was killed. */
+        const val SOURCE_RESTART = "restart"
         const val SOURCE_UNKNOWN = "unknown"
+
+        /** Starts from the background: location needs "all the time", SSID may lag. */
+        private val BACKGROUND_SOURCES = setOf(SOURCE_BOOT, SOURCE_UPDATE, SOURCE_ALWAYS_ON, SOURCE_RESTART, SOURCE_UNKNOWN)
+        private val RESTART_SOURCES = setOf(SOURCE_BOOT, SOURCE_UPDATE, SOURCE_ALWAYS_ON, SOURCE_RESTART)
 
         /**
          * Distinct from the ongoing notification (0, 1) and the Quick Settings tile (0, 1, 2).
@@ -1211,32 +1424,34 @@ class WifiMonitorService : LifecycleService() {
          */
         private const val BOOT_NETWORK_SETTLE_MS = 5_000L
 
-        /** Transfer stats poll interval while the VPN notification / tunnel is active. */
+        /** Transfer stats poll interval while the screen is on and the tunnel has counters. */
         private const val STATS_POLL_MS = 2_000L
 
-        /**
-         * How often to evaluate peer liveness from the latest WireGuard handshake
-         * (within the 30–60 s range).
-         */
+        /** Health check interval (also the poll interval while the screen is off). */
         private const val PEER_HEALTH_CHECK_MS = 45_000L
 
-        /**
-         * After tunnel interface is UP, wait this long for a peer handshake before
-         * counting the attempt as failed and retrying (server down).
-         */
-        private const val PEER_HANDSHAKE_WAIT_MS = 30_000L
+        /** How long each connect attempt waits for a healthy tunnel, per protocol. */
+        private const val WIREGUARD_CONNECT_WAIT_MS = 30_000L
+        private const val OPENVPN_CONNECT_WAIT_MS = 50_000L
+        private const val IPSEC_CONNECT_WAIT_MS = 45_000L
 
-        /** Poll interval while waiting for the first/renewed peer handshake. */
-        private const val PEER_HANDSHAKE_POLL_MS = 2_000L
+        /** Poll interval while waiting for a healthy tunnel. */
+        private const val HEALTH_POLL_MS = 2_000L
 
-        /**
-         * Handshake older than this → peer considered dead → auto-reconnect
-         * (within the 180–300 s range; 4 minutes).
-         */
-        private const val PEER_DEAD_HANDSHAKE_AGE_MS = 240_000L
+        /** Re-send the WireGuard handshake nudge while waiting. */
+        private const val NUDGE_INTERVAL_MS = 10_000L
 
-        /** Brief hold so UI/widgets show the peer-unreachable line before "Connecting…". */
+        /** A session stuck "connecting" this long after it was up is replaced. */
+        private const val PENDING_GIVE_UP_MS = 180_000L
+
+        /** Brief hold so UI/widgets show the lost-session line before "Connecting…". */
         private const val PEER_UNREACHABLE_STATUS_HOLD_MS = 1_500L
+
+        /** Network callbacks need a moment after registration before "no network" is true. */
+        private const val NETWORK_SETTLE_MS = 2_000L
+
+        /** Pauses between background recovery rounds after giving up (a network change cuts them short). */
+        private val RECOVERY_BACKOFF_MS = longArrayOf(60_000L, 120_000L, 300_000L, 600_000L, 900_000L, 1_800_000L)
 
         fun startIntent(context: Context, source: String = SOURCE_UNKNOWN): Intent =
             Intent(context, WifiMonitorService::class.java).putExtra(EXTRA_START_SOURCE, source)

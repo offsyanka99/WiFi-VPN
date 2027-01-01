@@ -29,3 +29,5 @@ keystore.properties
 /docs/route-all-traffic-feasibility.md
 # Local project review notes (not for git)
 /PROJECT_REVIEW.md
+# VS Code "Local History" extension snapshots
+/.history/

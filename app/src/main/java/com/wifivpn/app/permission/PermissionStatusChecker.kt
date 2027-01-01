@@ -9,7 +9,7 @@ import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import com.wifivpn.app.R
 import com.wifivpn.app.network.LocalNetwork
-import com.wireguard.config.Config
+import com.wifivpn.app.profile.VpnProfile
 
 /**
  * Collects human-readable permission / background-setup issues for this app.
@@ -17,13 +17,13 @@ import com.wireguard.config.Config
 object PermissionStatusChecker {
 
     /**
-     * @param config the active WireGuard config, when known. Only used to decide whether a
-     * missing local-network permission matters (it does only for LAN peer endpoints).
+     * @param profile the active VPN profile, when known. Only used to decide whether a
+     * missing local-network permission matters (it does only for LAN server addresses).
      * @param autoStartEnabled background location only matters when monitoring starts at boot.
      */
     fun missingIssues(
         context: Context,
-        config: Config? = null,
+        profile: VpnProfile? = null,
         autoStartEnabled: Boolean = false
     ): List<String> {
         val issues = mutableListOf<String>()
@@ -55,7 +55,7 @@ object PermissionStatusChecker {
             issues += context.getString(R.string.perm_issue_vpn)
         }
 
-        if (LocalNetwork.blocksConfig(context, config)) {
+        if (LocalNetwork.blocksProfile(context, profile)) {
             issues += context.getString(R.string.perm_issue_local_network)
         }
 

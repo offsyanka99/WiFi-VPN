@@ -20,11 +20,16 @@
     <string name="vpn_connect_failed_local_network">VPN server is on a local network address and Android is blocking it. Allow “Nearby devices” for WiFi VPN in system settings.</string>
     <string name="vpn_waiting_handshake">Waiting for peer handshake… (%1$ds)</string>
     <string name="vpn_handshake_timeout">No peer handshake</string>
+    <string name="vpn_waiting_server">Waiting for the VPN server… (%1$ds)</string>
+    <string name="vpn_server_timeout">The VPN server did not connect in time</string>
+    <string name="vpn_waiting_for_network">No network connection — the VPN connects as soon as one is available</string>
+    <string name="vpn_session_failed">The VPN session ended</string>
+    <string name="vpn_session_lost">VPN connection lost (%1$s) — reconnecting</string>
+    <string name="vpn_session_stalled">the VPN stayed in “connecting” for too long</string>
+    <string name="vpn_profile_changed">profile changed</string>
     <!-- Peer liveness: handshake too old → auto-reconnect (main UI, notification, widgets) -->
-    <string name="vpn_peer_unreachable">Peer unreachable, last handshake %1$d min ago</string>
-    <string name="vpn_peer_unreachable_never">Peer unreachable, no handshake yet</string>
     <string name="label_vpn_retry">VPN connection retries</string>
-    <string name="vpn_retry_help">How many times to try connecting the VPN when not on trusted Wi‑Fi, and how long to wait between attempts.\n\nWhile those attempts run, and after they stop, other apps can still use the network. See Block connections without VPN.</string>
+    <string name="vpn_retry_help">How many times to try connecting the VPN when not on trusted Wi‑Fi, and how long to wait between attempts.\n\nWhile the phone has no network at all, no attempts are used up: the VPN connects as soon as a network is back. During attempts the VPN interface stays up, so apps wait instead of using the open network.\n\nAfter the last attempt the VPN is turned off and you are alerted. The app then keeps trying in the background — at once when the network changes, otherwise with growing pauses (1 to 30 minutes). While the VPN is off, other apps can use the network. See Block connections without VPN.</string>
     <string name="label_vpn_retry_attempts">Retry attempts</string>
     <string name="label_vpn_retry_delay">Wait between attempts</string>
     <string name="vpn_retry_delay_value">%1$d s</string>
@@ -77,19 +82,18 @@
     <string name="transfer_handshake_hours">%1$dh ago</string>
     <string name="transfer_handshake_days">%1$dd ago</string>
     <string name="transfer_placeholder">—</string>
-    <string name="label_wg_config">WireGuard config</string>
-    <string name="config_not_loaded">No config file loaded</string>
-    <string name="config_loaded">Loaded: %1$s</string>
-    <string name="config_unreadable">Saved config can no longer be decrypted — load the .conf file again</string>
-    <string name="btn_load_config">Load config file…</string>
-    <string name="btn_clear_config">Clear config</string>
+    <string name="label_wg_config">VPN profile</string>
+    <string name="config_not_loaded">No VPN profile yet</string>
+    <string name="config_unreadable">The saved profile can no longer be decrypted — import or create it again</string>
+    <string name="btn_load_config">Import file…</string>
+    <string name="btn_clear_config">Clear profile</string>
     <string name="btn_start_monitoring">Start monitoring</string>
     <string name="btn_stop_monitoring">Stop monitoring</string>
     <string name="dialog_stop_monitoring_title">Stop monitoring?</string>
     <string name="msg_stop_monitoring_insecure">You are not on a trusted Wi‑Fi network and the VPN is on.\n\nIf you stop monitoring, the VPN will disconnect and your connection will not be secure.</string>
     <string name="btn_request_vpn">Grant VPN permission</string>
     <string name="label_excluded_apps">Exclude applications from VPN</string>
-    <string name="excluded_apps_help">Selected apps bypass the VPN (e.g. Android Auto). Changes apply the next time the tunnel starts.</string>
+    <string name="excluded_apps_help">Selected apps bypass the VPN (e.g. Android Auto). This works for WireGuard and OpenVPN. Android’s built-in IKEv2/IPsec client cannot exclude apps, so the list is not used for IPsec profiles. Changes apply the next time the tunnel starts.</string>
     <string name="btn_choose_excluded_apps">Choose apps…</string>
     <string name="excluded_none">No apps excluded</string>
     <string name="excluded_count">%1$d app(s) excluded</string>
@@ -110,12 +114,12 @@
     <string name="msg_wifi_current_unknown">Could not read current Wi‑Fi name. Grant location / nearby Wi‑Fi permission and ensure location is on.</string>
     <string name="msg_wifi_removed">Removed “%1$s”</string>
     <string name="msg_location_permission_needed">Location / nearby Wi‑Fi permission is needed to read Wi‑Fi names</string>
-    <string name="msg_config_saved">Config loaded</string>
-    <string name="msg_config_cleared">Config cleared</string>
-    <string name="msg_config_empty">Load a WireGuard .conf file first</string>
-    <string name="msg_config_unreadable">The saved config could not be decrypted (device security keys changed). Open Configuration and load the .conf file again.</string>
-    <string name="msg_config_invalid">Invalid WireGuard config: %1$s</string>
-    <string name="msg_config_too_large">Config file is too large (max %1$d KB)</string>
+    <string name="msg_config_saved">Profile saved</string>
+    <string name="msg_config_cleared">Profile cleared</string>
+    <string name="msg_config_empty">Add a VPN profile in Configuration first</string>
+    <string name="msg_config_unreadable">The saved profile could not be decrypted (device security keys changed). Open Configuration and import or create it again.</string>
+    <string name="msg_config_invalid">Invalid VPN profile: %1$s</string>
+    <string name="msg_config_too_large">File is too large (max %1$d KB)</string>
     <string name="msg_config_read_failed">Could not read file: %1$s</string>
     <string name="msg_exclusions_saved">Excluded apps saved</string>
     <string name="msg_vpn_permission_needed">Approve the system VPN dialog before monitoring can start</string>
@@ -128,7 +132,7 @@
     <string name="btn_ok">OK</string>
     <string name="msg_notification_permission_needed">Notification permission helps the monitor stay alive in the background</string>
     <string name="msg_trusted_wifi_required">Add at least one trusted Wi‑Fi network first</string>
-    <string name="help_text">Monitors your trusted Wi‑Fi networks in the background. VPN turns off on those networks and stays on everywhere else.</string>
+    <string name="help_text">Monitors your trusted Wi‑Fi networks in the background. VPN turns off on those networks and stays on everywhere else. WireGuard, OpenVPN and IKEv2/IPsec profiles are supported.</string>
     <string name="label_auto_start">Auto-start after reboot</string>
     <string name="auto_start_help">When enabled, monitoring starts in the background after the phone reboots (requires config and trusted Wi‑Fi).</string>
     <string name="msg_auto_start_on">Auto-start enabled</string>
@@ -167,11 +171,11 @@
     <string name="about_link">About</string>
     <string name="about_version">Version %1$s</string>
     <string name="about_year">2026</string>
-    <string name="about_privacy">Diagnostic logging is off until you turn it on. Network names and the VPN server host are stored as codes. The log file is not encrypted.</string>
+    <string name="about_privacy">Diagnostic logging is off until you turn it on. Network names and VPN server addresses are stored as codes; keys, passwords and certificates are never written. The log file is not encrypted.</string>
     <string name="about_email">hummersoft@mailbox.org</string>
     <string name="about_close">Close</string>
     <string name="label_diagnostic_log">Diagnostic log</string>
-    <string name="diagnostic_log_help">Records Wi‑Fi and cellular changes (including SSID redacted / screen-off), network names, VPN on/off, tunnel connect success, retries, configuration changes, permissions, a support summary, and unexpected errors. Uncaught Java/Kotlin crashes and coroutine failures are always saved (even if this switch is off). Native / WireGuard-Go crashes and force-stops may not appear. Send the log by email when troubleshooting from another device.</string>
+    <string name="diagnostic_log_help">Records Wi‑Fi and cellular changes (including SSID redacted / screen-off), network names, VPN on/off with the protocol, tunnel connect success, retries, configuration changes, permissions, a support summary, and unexpected errors. Uncaught Java/Kotlin crashes and coroutine failures are always saved (even if this switch is off). Native / WireGuard-Go crashes and force-stops may not appear. Send the log by email when troubleshooting from another device.</string>
     <string name="label_enable_diagnostic_logging">Enable logging</string>
     <string name="btn_send_diagnostic_log">Send log via email…</string>
     <string name="btn_clear_diagnostic_log">Clear log</string>
@@ -184,7 +188,7 @@
     <string name="dialog_disable_diagnostic_log_title">Disable diagnostic logging?</string>
     <string name="dialog_disable_diagnostic_log_message">Delete the log file from this device, or keep it for later?</string>
     <string name="dialog_diagnostic_share_title">Send this log?</string>
-    <string name="dialog_diagnostic_share_message">The log leaves your device. It contains your app version, phone model, Android version, permission and battery settings, VPN connect/disconnect times, and error details.\n\nNetwork names, access point addresses and your VPN server address are replaced with per-device codes, so they cannot be traced back to you. Private keys, the config file itself, and your installed apps are never included.\n\nYou can review the file before sending it in your email app.</string>
+    <string name="dialog_diagnostic_share_message">The log leaves your device. It contains your app version, phone model, Android version, permission and battery settings, the VPN protocol, VPN connect/disconnect times, and error details.\n\nNetwork names, access point addresses and your VPN server addresses are replaced with per-device codes, so they cannot be traced back to you. Private keys, pre-shared keys, passwords, certificates, the profile itself, and your installed apps are never included.\n\nYou can review the file before sending it in your email app.</string>
     <string name="btn_diagnostic_share_accept">Send</string>
     <string name="btn_delete_log">Delete log</string>
     <string name="btn_keep_log">Keep log</string>
@@ -211,6 +215,105 @@
     <!-- ↓ received · ↑ sent (totals only; handshake is a separate widget line) -->
     <string name="widget_transfer_line">↓%1$s · ↑%2$s</string>
     <string name="widget_handshake_line">Handshake: %1$s</string>
+    <string name="widget_ipsec_line">IKEv2 connected</string>
+
+    <!-- Protocols and profiles -->
+    <string name="protocol_wireguard">WireGuard</string>
+    <string name="protocol_ipsec">IKEv2/IPsec</string>
+    <string name="protocol_openvpn">OpenVPN</string>
+    <string name="profile_help">One active profile. Import a file you already have (WireGuard .conf, OpenVPN .ovpn, IKEv2 key=value profile or strongSwan .sswan), or type the settings in. Saving either way replaces the active profile.</string>
+    <string name="profile_summary_server">%1$s · %2$s</string>
+    <string name="profile_summary_server_transport">%1$s · %2$s (%3$s)</string>
+    <string name="profile_routing_all">All traffic goes through the VPN</string>
+    <plurals name="profile_routing_split">
+        <item quantity="one">Split tunnel: only %1$d network goes through the VPN</item>
+        <item quantity="other">Split tunnel: only %1$d networks go through the VPN</item>
+    </plurals>
+    <string name="profile_routing_server">The server decides which traffic goes through the VPN</string>
+    <string name="profile_routing_server_no_redirect">Only the server’s routes go through the VPN (redirect-gateway is filtered out)</string>
+    <string name="profile_routing_none">No routes: no traffic goes through the VPN</string>
+    <string name="profile_ipsec_all_apps">Applies to all apps: Android’s IKEv2 client cannot exclude apps, so the exclusion list is not used.</string>
+    <string name="profile_ipsec_needs_android11">IPsec (IKEv2) needs Android 11 or newer. The profile is saved, but it cannot start on this phone.</string>
+    <string name="profile_ipsec_unsupported_device">This phone does not support Android’s IPsec tunnels. The profile is saved, but it cannot start here.</string>
+    <string name="btn_edit_profile">Create or edit…</string>
+    <string name="msg_profile_import_failed">Could not import: %1$s</string>
+    <string name="dialog_clear_profile_title">Clear the VPN profile?</string>
+    <string name="dialog_clear_profile_message">The saved keys, passwords and certificates are removed from this phone. Monitoring cannot turn the VPN on until a new profile is added.</string>
+    <string name="btn_clear">Clear</string>
+    <string name="status_profile">Profile: %1$s · %2$s</string>
+    <string name="status_vpn_on_protocol">VPN: ON (%1$s)</string>
+    <string name="transfer_section_title_protocol">VPN transfer · %1$s</string>
+    <string name="transfer_not_available_ipsec">Android’s IKEv2 client does not report traffic counters, so none are shown.</string>
+    <string name="msg_ipsec_consent_needed">Approve the IKEv2 VPN profile in the system dialog</string>
+
+    <!-- Profile editor -->
+    <string name="profile_editor_title">VPN profile</string>
+    <string name="label_protocol">Protocol</string>
+    <string name="hint_profile_name">Profile name</string>
+    <string name="btn_save_profile">Save profile</string>
+    <string name="section_interface">Interface</string>
+    <string name="section_peer">Peer</string>
+    <string name="hint_wg_private_key">Private key</string>
+    <string name="btn_generate_key">Generate key pair</string>
+    <string name="wg_public_key">Public key (give this to the server): %1$s</string>
+    <string name="hint_wg_addresses">Addresses (e.g. 10.0.0.2/32, fd00::2/128)</string>
+    <string name="hint_wg_dns">DNS servers (optional)</string>
+    <string name="hint_mtu">MTU (optional)</string>
+    <string name="hint_wg_peer_public_key">Peer public key</string>
+    <string name="hint_wg_psk">Pre-shared key (optional)</string>
+    <string name="hint_endpoint">Endpoint (host:port)</string>
+    <string name="hint_wg_allowed_ips">Allowed IPs</string>
+    <string name="hint_wg_keepalive">Persistent keepalive, seconds (optional; uses more battery)</string>
+    <plurals name="wg_extra_peers">
+        <item quantity="one">%1$d more peer from the imported file is kept unchanged.</item>
+        <item quantity="other">%1$d more peers from the imported file are kept unchanged.</item>
+    </plurals>
+    <string name="hint_server">Server (host name or IP address)</string>
+    <string name="hint_ike_identity">IKE identity (e.g. user@example.com or @client.example.com)</string>
+    <string name="label_auth_method">Authentication</string>
+    <string name="auth_psk">Pre-shared key</string>
+    <string name="auth_eap">Username + password</string>
+    <string name="auth_cert">Certificate</string>
+    <string name="hint_psk">Pre-shared key</string>
+    <string name="hint_username">Username</string>
+    <string name="hint_password">Password</string>
+    <string name="hint_ca_cert">Server CA certificate (PEM, optional)</string>
+    <string name="hint_ca_cert_required">CA certificate (PEM)</string>
+    <string name="hint_user_cert">Client certificate (PEM)</string>
+    <string name="hint_private_key">Private key (PEM, unencrypted)</string>
+    <string name="btn_load_ca">Load CA file…</string>
+    <string name="btn_load_client_cert">Load certificate (.p12 / .pem)…</string>
+    <string name="ipsec_ca_help">Without a CA certificate the server must have a certificate from a CA your phone already trusts (for example Let’s Encrypt). The server identity is the server address.</string>
+    <string name="hint_port">Port</string>
+    <string name="transport_udp">UDP</string>
+    <string name="transport_tcp">TCP</string>
+    <string name="label_use_credentials">The server asks for a username and password</string>
+    <string name="label_tls_mode">Control channel protection</string>
+    <string name="tls_mode_none">None</string>
+    <string name="tls_mode_auth">tls-auth</string>
+    <string name="tls_mode_crypt">tls-crypt</string>
+    <string name="tls_mode_crypt_v2">tls-crypt-v2</string>
+    <string name="hint_tls_key">Static key (-----BEGIN OpenVPN Static key V1----- …)</string>
+    <string name="btn_load_tls_key">Load key file…</string>
+    <string name="label_key_direction">tls-auth key direction 1 (usual for clients)</string>
+    <string name="label_route_all">Send all traffic through the VPN (redirect-gateway)</string>
+    <string name="ovpn_route_all_help">Off: only the routes the server pushes (or the profile lists) use the VPN.</string>
+    <plurals name="ovpn_extra_directives">
+        <item quantity="one">%1$d other setting from the imported file is kept unchanged.</item>
+        <item quantity="other">%1$d other settings from the imported file are kept unchanged.</item>
+    </plurals>
+    <string name="dialog_pkcs12_password_title">PKCS#12 password</string>
+    <string name="dialog_pkcs12_password_message">Enter the password of the certificate file. It is used once to read the key and is not stored.</string>
+    <string name="msg_file_loaded">Loaded %1$s</string>
+    <string name="msg_file_not_certificate">That file has no PEM certificate or key</string>
+    <string name="msg_profile_not_saved">Not saved: %1$s</string>
+    <string name="dialog_discard_title">Discard changes?</string>
+    <string name="btn_discard">Discard</string>
+    <string name="btn_keep_editing">Keep editing</string>
+
+    <!-- Licenses -->
+    <string name="about_licenses">Open-source licenses</string>
+    <string name="licenses_text">WiFi VPN uses these open-source components:\n\n• WireGuard tunnel library for Android (com.wireguard.android:tunnel) — Apache License 2.0. Copyright © WireGuard LLC.\n\n• wireguard-go (inside that library) — MIT License. Copyright © WireGuard LLC. Built with the Go standard library — BSD 3-Clause License, Copyright © The Go Authors.\n\n• AndroidX, Material Components for Android, Kotlin and kotlinx.coroutines — Apache License 2.0.\n\nThe OpenVPN client in this app is an independent implementation of the OpenVPN protocol; it contains no OpenVPN source code. IKEv2/IPsec uses Android’s built-in VPN.\n\nWireGuard is a registered trademark of Jason A. Donenfeld. OpenVPN is a registered trademark of OpenVPN Inc.\n\nLicense texts: apache.org/licenses/LICENSE-2.0 · opensource.org/license/mit · opensource.org/license/bsd-3-clause</string>
 </resources>
 
 

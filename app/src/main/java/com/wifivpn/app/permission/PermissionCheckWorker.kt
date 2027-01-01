@@ -14,6 +14,7 @@ import androidx.work.WorkerParameters
 import com.wifivpn.app.MainActivity
 import com.wifivpn.app.R
 import com.wifivpn.app.WifiVpnApp
+import com.wifivpn.app.profile.ProfileCodec
 import java.util.concurrent.TimeUnit
 
 /**
@@ -27,11 +28,11 @@ class PermissionCheckWorker(
 
     override suspend fun doWork(): Result {
         val app = applicationContext as? WifiVpnApp
-        val config = app?.let {
-            it.wireGuardManager.parseConfig(it.configRepository.getWireGuardConfig()).getOrNull()
+        val profile = app?.configRepository?.getActiveProfile()?.let {
+            runCatching { ProfileCodec.parse(it) }.getOrNull()
         }
         val autoStart = app?.configRepository?.isAutoStartEnabled() == true
-        val issues = PermissionStatusChecker.missingIssues(applicationContext, config, autoStart)
+        val issues = PermissionStatusChecker.missingIssues(applicationContext, profile, autoStart)
         Log.i(TAG, "Weekly permission check: ${issues.size} issue(s)")
         val logger = app?.diagnosticLogger
         if (logger != null) {

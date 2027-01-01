@@ -18,8 +18,8 @@ android {
         applicationId = "com.wifivpn.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 32
-        versionName = "1.5.1"
+        versionCode = 33
+        versionName = "1.6.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -72,6 +72,8 @@ android {
         jniLibs {
             // WireGuard userspace backend expects extractable .so libraries
             useLegacyPackaging = true
+            // Root-only wg / wg-quick helpers: this app never uses the kernel backend.
+            excludes += setOf("**/libwg.so", "**/libwg-quick.so")
         }
     }
 
@@ -106,4 +108,9 @@ dependencies {
     testImplementation(libs.androidx.test.core)
     testImplementation(libs.androidx.test.ext.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+
+    // On-device engine smoke tests (scripts/device-smoke/run.sh supplies the servers)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.core)
+    androidTestImplementation(libs.androidx.test.ext.junit)
 }

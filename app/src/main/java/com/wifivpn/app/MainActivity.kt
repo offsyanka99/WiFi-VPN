@@ -19,17 +19,24 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.wifivpn.app.configuration.ProfileUi
 import com.wifivpn.app.data.SecureConfigStore
 import com.wifivpn.app.databinding.ActivityMainBinding
 import com.wifivpn.app.databinding.DialogAboutBinding
 import com.wifivpn.app.network.LocalNetwork
 import com.wifivpn.app.network.WifiConnectivityMonitor
 import com.wifivpn.app.permission.BackgroundLocation
+import com.wifivpn.app.profile.ProfileCodec
+import com.wifivpn.app.profile.ProfileException
+import com.wifivpn.app.profile.StoredProfile
+import com.wifivpn.app.profile.VpnProtocol
 import com.wifivpn.app.service.WifiMonitorService
 import com.wifivpn.app.tile.MonitorTileService
 import com.wifivpn.app.util.InternalIntentAuth
 import com.wifivpn.app.util.InternalIntentAuth.hasValidInternalAuth
+import com.wifivpn.app.vpn.IpsecEngine
 import com.wifivpn.app.vpn.TransferStatsFormatter
+import com.wifivpn.app.vpn.TunnelPhase
 import com.wifivpn.app.vpn.TunnelTransferStats
 import com.wifivpn.app.widget.StatusWidgets
 import kotlinx.coroutines.CancellationException
@@ -116,34 +123,39 @@ class MainActivity : AppCompatActivity() {
                 }
                 // Keep VPN indicator in sync if tunnel state changes outside a UI-state write
                 launch {
-                    app.wireGuardManager.stateFlow.collectLatest { tunnelState ->
+                    app.tunnelController.status.collectLatest { tunnelStatus ->
                         val monitoring = WifiMonitorService.uiState.value.monitoring
                         if (!monitoring) return@collectLatest
-                        val up = tunnelState == com.wireguard.android.backend.Tunnel.State.UP
-                        binding.statusVpn.text = getString(
-                            if (up) R.string.status_vpn_on else R.string.status_vpn_off
-                        )
-                        binding.statusVpn.setTextColor(
-                            ContextCompat.getColor(
-                                this@MainActivity,
-                                if (up) R.color.status_ok else R.color.status_off
+                        if (tunnelStatus.phase != TunnelPhase.UP) {
+                            binding.statusVpn.text = getString(R.string.status_vpn_off)
+                            binding.statusVpn.setTextColor(
+                                ContextCompat.getColor(this@MainActivity, R.color.status_off)
                             )
-                        )
-                        if (!up) renderTransferStats(null)
+                            renderTransferStats(null)
+                        }
                         StatusWidgets.updateAll(this@MainActivity)
+                    }
+                }
+                launch {
+                    app.configRepository.activeProfile.collectLatest { stored ->
+                        renderProfileLine(stored)
                     }
                 }
                 // Live transfer stats while the main screen is visible.
                 launch {
-                    app.wireGuardManager.transferStats.collectLatest { stats ->
+                    app.tunnelController.transferStats.collectLatest { stats ->
                         renderTransferStats(stats)
                     }
                 }
                 // Faster refresh while UI is open (service also polls for widgets).
                 launch {
                     while (isActive) {
-                        if (app.wireGuardManager.isUp) {
-                            app.wireGuardManager.refreshTransferStats()
+                        if (app.tunnelController.isUp) {
+                            if (app.tunnelController.activeProtocol?.hasTransferCounters == true) {
+                                app.tunnelController.refreshTransferStats()
+                            } else {
+                                renderTransferStats(null)
+                            }
                         } else {
                             renderTransferStats(null)
                         }
@@ -235,7 +247,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val trusted = app.configRepository.getTrustedWifiSsids()
             val snap = wifiMonitor.snapshot(trusted)
-            val vpnOn = app.wireGuardManager.isUp ||
+            val vpnOn = app.tunnelController.isUp ||
                 WifiMonitorService.uiState.value.vpnActive
             val warnInsecure = !snap.onTrustedWifi && vpnOn
 
@@ -338,7 +350,10 @@ class MainActivity : AppCompatActivity() {
             )
         )
 
-        binding.statusVpn.text = if (state.vpnActive) {
+        val protocol = app.tunnelController.activeProtocol
+        binding.statusVpn.text = if (state.vpnActive && protocol != null) {
+            getString(R.string.status_vpn_on_protocol, ProfileUi.protocolLabel(this, protocol))
+        } else if (state.vpnActive) {
             getString(R.string.status_vpn_on)
         } else {
             getString(R.string.status_vpn_off)
@@ -357,27 +372,62 @@ class MainActivity : AppCompatActivity() {
             getString(R.string.btn_start_monitoring)
         }
 
-        if (!state.vpnActive && !app.wireGuardManager.isUp) {
+        if (!state.vpnActive && !app.tunnelController.isUp) {
             renderTransferStats(null)
         }
     }
 
+    private fun renderProfileLine(stored: StoredProfile?) {
+        if (stored == null) {
+            binding.statusProfile.visibility = View.GONE
+            return
+        }
+        binding.statusProfile.text = getString(
+            R.string.status_profile,
+            stored.name,
+            ProfileUi.protocolLabel(this, stored.protocol)
+        )
+        binding.statusProfile.visibility = View.VISIBLE
+    }
+
     private fun renderTransferStats(stats: TunnelTransferStats?) {
-        val vpnUp = app.wireGuardManager.isUp ||
-            WifiMonitorService.uiState.value.vpnActive
-        if (stats == null || !vpnUp) {
+        val controller = app.tunnelController
+        val vpnUp = controller.isUp || WifiMonitorService.uiState.value.vpnActive
+        val protocol = controller.activeProtocol
+        if (!vpnUp || protocol == null) {
+            binding.cardTransferStats.visibility = View.GONE
+            return
+        }
+        binding.transferTitle.text =
+            getString(R.string.transfer_section_title_protocol, ProfileUi.protocolLabel(this, protocol))
+        if (!protocol.hasTransferCounters) {
+            // Platform IKEv2 has no counters: say so instead of showing zeros.
+            binding.cardTransferStats.visibility =
+                if (WifiMonitorService.uiState.value.vpnActive) View.VISIBLE else View.GONE
+            binding.transferNote.visibility = View.VISIBLE
+            binding.transferRows.visibility = View.GONE
+            return
+        }
+        if (stats == null) {
             binding.cardTransferStats.visibility = View.GONE
             return
         }
         binding.cardTransferStats.visibility = View.VISIBLE
+        binding.transferNote.visibility = View.GONE
+        binding.transferRows.visibility = View.VISIBLE
         binding.transferDownloadRate.text = TransferStatsFormatter.formatRate(stats.rxRateBps)
         binding.transferDownloadTotal.text = TransferStatsFormatter.formatBytes(stats.rxBytes)
         binding.transferUploadRate.text = TransferStatsFormatter.formatRate(stats.txRateBps)
         binding.transferUploadTotal.text = TransferStatsFormatter.formatBytes(stats.txBytes)
-        binding.transferHandshake.text = getString(
-            R.string.transfer_handshake,
-            TransferStatsFormatter.formatHandshakeAge(this, stats.latestHandshakeEpochMillis)
-        )
+        if (stats.hasHandshake) {
+            binding.transferHandshake.visibility = View.VISIBLE
+            binding.transferHandshake.text = getString(
+                R.string.transfer_handshake,
+                TransferStatsFormatter.formatHandshakeAge(this, stats.latestHandshakeEpochMillis)
+            )
+        } else {
+            binding.transferHandshake.visibility = View.GONE
+        }
     }
 
     private fun showAboutDialog() {
@@ -388,6 +438,13 @@ class MainActivity : AppCompatActivity() {
             getString(R.string.about_version, com.wifivpn.app.util.AppInfo.versionName(this))
         about.aboutEmail.text = getString(R.string.about_email)
         about.aboutYear.text = getString(R.string.about_year)
+        about.aboutLicenses.setOnClickListener {
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.about_licenses)
+                .setMessage(R.string.licenses_text)
+                .setPositiveButton(R.string.about_close, null)
+                .show()
+        }
 
         MaterialAlertDialogBuilder(this)
             .setView(about.root)
@@ -408,8 +465,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun startMonitoringInternal(source: String) {
         lifecycleScope.launch {
-            val raw = app.configRepository.getWireGuardConfig()
-            if (raw.isBlank()) {
+            val stored = app.configRepository.getActiveProfile()
+            if (stored == null) {
                 val unreadable = app.configRepository.lastConfigState() ==
                     SecureConfigStore.ConfigState.UNREADABLE
                 toast(
@@ -419,14 +476,15 @@ class MainActivity : AppCompatActivity() {
                 )
                 return@launch
             }
-            val parsed = app.wireGuardManager.parseConfig(raw)
-            if (parsed.isFailure) {
-                toast(
-                    getString(
-                        R.string.msg_config_invalid,
-                        parsed.exceptionOrNull()?.message ?: "parse error"
-                    )
-                )
+            val profile = try {
+                ProfileCodec.parse(stored)
+            } catch (e: ProfileException) {
+                toast(getString(R.string.msg_config_invalid, e.message.orEmpty()))
+                return@launch
+            }
+            // IKEv2 on a phone that cannot run it: say why instead of failing later.
+            if (profile.protocol == VpnProtocol.IPSEC && !IpsecEngine.isSupported(this@MainActivity)) {
+                toast(ProfileUi.note(this@MainActivity, VpnProtocol.IPSEC).orEmpty())
                 return@launch
             }
 
@@ -441,7 +499,7 @@ class MainActivity : AppCompatActivity() {
                 return@launch
             }
 
-            if (app.wireGuardManager.prepareVpnPermission() != null) {
+            if (app.tunnelController.consentIntent(profile) != null) {
                 Log.i(TAG, "Start monitoring blocked: VPN permission not granted yet")
                 toast(getString(R.string.msg_vpn_open_configuration))
                 startActivity(Intent(this@MainActivity, ConfigurationActivity::class.java))

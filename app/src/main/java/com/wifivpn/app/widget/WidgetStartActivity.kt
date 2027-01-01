@@ -8,6 +8,7 @@ import androidx.lifecycle.lifecycleScope
 import com.wifivpn.app.ConfigurationActivity
 import com.wifivpn.app.MainActivity
 import com.wifivpn.app.WifiVpnApp
+import com.wifivpn.app.profile.ProfileCodec
 import com.wifivpn.app.service.WifiMonitorService
 import com.wifivpn.app.tile.MonitorTileService
 import kotlinx.coroutines.CancellationException
@@ -45,13 +46,13 @@ class WidgetStartActivity : AppCompatActivity() {
     }
 
     private suspend fun startMonitoringFromWidget() {
-        val raw = app.configRepository.getWireGuardConfig()
-        if (raw.isBlank()) {
+        val stored = app.configRepository.getActiveProfile()
+        if (stored == null) {
             openMainApp()
             return
         }
-        val parsed = app.wireGuardManager.parseConfig(raw)
-        if (parsed.isFailure) {
+        val profile = runCatching { ProfileCodec.parse(stored) }.getOrNull()
+        if (profile == null) {
             openMainApp()
             return
         }
@@ -65,7 +66,7 @@ class WidgetStartActivity : AppCompatActivity() {
             openMainApp()
             return
         }
-        if (app.wireGuardManager.prepareVpnPermission() != null) {
+        if (app.tunnelController.consentIntent(profile) != null) {
             startActivity(
                 Intent(this, ConfigurationActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

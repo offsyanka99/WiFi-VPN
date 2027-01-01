@@ -49,6 +49,42 @@ object LogRedactor {
         return "#${digest(context, value.substring(0, sep))}:${value.substring(sep + 1)}"
     }
 
+    /** A server host name or address (IPsec server, OpenVPN remote) -> `"#3f9a1c07"`. */
+    fun host(context: Context, value: String?): String = tag(context, value, "none")
+
+    /**
+     * Stack trace lines for the shareable log. Only this app's own exception messages are kept;
+     * library and platform messages are dropped, because they quote host names
+     * (`UnknownHostException: vpn.example.com`), certificate subjects, or config lines.
+     */
+    fun stackTrace(throwable: Throwable, maxLines: Int): List<String> {
+        val out = mutableListOf<String>()
+        val seen = java.util.IdentityHashMap<Throwable, Unit>()
+        var current: Throwable? = throwable
+        var first = true
+        while (current != null && !seen.containsKey(current) && out.size < maxLines) {
+            seen[current] = Unit
+            out += (if (first) "" else "Caused by: ") + describe(current)
+            for (frame in current.stackTrace.take(FRAMES_PER_CAUSE)) {
+                if (out.size >= maxLines) break
+                out += "\tat $frame"
+            }
+            current = current.cause
+            first = false
+        }
+        return out
+    }
+
+    /** `ClassName: message` for this app's exceptions, just `ClassName` otherwise. */
+    fun describe(throwable: Throwable): String {
+        val name = throwable.javaClass.name
+        val message = throwable.message
+        return if (name.startsWith(OWN_PACKAGE) && !message.isNullOrBlank()) "$name: $message" else name
+    }
+
+    private const val OWN_PACKAGE = "com.wifivpn.app."
+    private const val FRAMES_PER_CAUSE = 25
+
     private fun tag(context: Context, value: String?, empty: String): String {
         if (value.isNullOrBlank()) return empty
         return "#${digest(context, value)}"

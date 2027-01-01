@@ -8,8 +8,10 @@ import com.wifivpn.app.data.ConfigRepository
 import com.wifivpn.app.log.DiagnosticLogger
 import com.wifivpn.app.network.WifiConnectivityMonitor
 import com.wifivpn.app.permission.PermissionCheckWorker
+import com.wifivpn.app.service.WifiMonitorService
 import com.wifivpn.app.util.AppInfo
-import com.wifivpn.app.vpn.WireGuardManager
+import com.wifivpn.app.vpn.TunnelController
+import com.wifivpn.app.vpn.UnderlyingNetworks
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -24,7 +26,7 @@ class WifiVpnApp : Application() {
     lateinit var configRepository: ConfigRepository
         private set
 
-    lateinit var wireGuardManager: WireGuardManager
+    lateinit var tunnelController: TunnelController
         private set
 
     lateinit var diagnosticLogger: DiagnosticLogger
@@ -50,7 +52,7 @@ class WifiVpnApp : Application() {
             if (::diagnosticLogger.isInitialized) {
                 diagnosticLogger.logException(
                     "CRASH",
-                    "uncaught coroutine: ${throwable.javaClass.name}: ${throwable.message}",
+                    "uncaught coroutine: ${com.wifivpn.app.log.LogRedactor.describe(throwable)}",
                     throwable,
                     forceWrite = true
                 )
@@ -69,7 +71,7 @@ class WifiVpnApp : Application() {
         private set
 
     @Volatile
-    var cachedConfigFileName: String = ""
+    var cachedProfileName: String = ""
         private set
 
     override fun onCreate() {
@@ -80,7 +82,7 @@ class WifiVpnApp : Application() {
         installUncaughtExceptionHandler()
         // Default logging off until prefs load (avoids runBlocking on main)
         diagnosticLogger.setEnabled(false)
-        wireGuardManager = WireGuardManager(this)
+        tunnelController = TunnelController(this, applicationScope, UnderlyingNetworks(this))
         createNotificationChannels()
         PermissionCheckWorker.schedule(this)
 
@@ -107,13 +109,8 @@ class WifiVpnApp : Application() {
                 }
             }
             launch {
-                configRepository.wireGuardConfigFileName.collectLatest { name ->
-                    cachedConfigFileName = name
-                    recomputeCanStart()
-                }
-            }
-            launch {
-                configRepository.wireGuardConfig.collectLatest {
+                configRepository.activeProfile.collectLatest { profile ->
+                    cachedProfileName = profile?.name.orEmpty()
                     recomputeCanStart()
                 }
             }
@@ -128,14 +125,39 @@ class WifiVpnApp : Application() {
     }
 
     suspend fun refreshRuntimeCaches() {
-        cachedConfigFileName = configRepository.getWireGuardConfigFileNameSync()
+        cachedProfileName = configRepository.activeProfileSnapshot()?.name.orEmpty()
         cachedTrustedSsids = configRepository.getTrustedWifiSsids()
         recomputeCanStart()
     }
 
     private fun recomputeCanStart() {
         cachedCanStartMonitoring =
-            configRepository.hasWireGuardConfigSync() && cachedTrustedSsids.isNotEmpty()
+            configRepository.hasProfileSync() && cachedTrustedSsids.isNotEmpty()
+    }
+
+    /**
+     * The system started the VPN service because this app is the Always-on VPN (typically at
+     * boot). The Wi-Fi policy still decides whether a tunnel should exist, so start the monitor.
+     */
+    fun onAlwaysOnVpnStart() {
+        applicationScope.launch {
+            try {
+                configRepository.migrateSecureConfigIfNeeded()
+                if (WifiMonitorService.instance != null) return@launch
+                if (!configRepository.canStartMonitoring()) {
+                    diagnosticLogger.w("BOOT", "always-on start ignored — not configured")
+                    return@launch
+                }
+                diagnosticLogger.i("BOOT", "always-on VPN start — starting monitor")
+                WifiMonitorService.start(this@WifiVpnApp, WifiMonitorService.SOURCE_ALWAYS_ON)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Background FGS start can be refused; the boot receiver remains the main path.
+                Log.w(TAG, "Monitor start from Always-on VPN failed", e)
+                diagnosticLogger.w("BOOT", "always-on monitor start failed: ${e.javaClass.simpleName}")
+            }
+        }
     }
 
     /**

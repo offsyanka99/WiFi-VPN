@@ -154,10 +154,7 @@ class DiagnosticLogger(context: Context) {
         }
         enqueue("ERROR", category, message, forceSync = false)
         if (throwable != null) {
-            val stackLines = throwable.stackTraceToString().lineSequence()
-                .take(MAX_STACK_LINES)
-                .toList()
-            for (raw in stackLines) {
+            for (raw in LogRedactor.stackTrace(throwable, MAX_STACK_LINES)) {
                 val line = raw.trimEnd()
                 if (line.isNotEmpty()) {
                     enqueue("ERROR", category, "| $line", forceSync = false)
@@ -173,7 +170,7 @@ class DiagnosticLogger(context: Context) {
                     "ERROR",
                     CAT_CRASH,
                     "uncaught on thread=${thread.name} " +
-                        "(id=${threadId(thread)}): ${throwable.javaClass.name}: ${throwable.message}",
+                        "(id=${threadId(thread)}): ${LogRedactor.describe(throwable)}",
                     skipRotate = true
                 )
                 writeStackUnlocked(CAT_CRASH, throwable, skipRotate = true)
@@ -356,14 +353,13 @@ class DiagnosticLogger(context: Context) {
         throwable: Throwable,
         skipRotate: Boolean
     ) {
-        val stack = throwable.stackTraceToString().trimEnd()
-        val lines = stack.lineSequence().take(MAX_STACK_LINES).toList()
-        for (raw in lines) {
+        val lines = LogRedactor.stackTrace(throwable, MAX_STACK_LINES + 1)
+        for (raw in lines.take(MAX_STACK_LINES)) {
             val line = raw.trimEnd()
             if (line.isEmpty()) continue
             appendLineUnlocked("ERROR", category, "| $line", skipRotate = skipRotate)
         }
-        if (stack.lineSequence().count() > MAX_STACK_LINES) {
+        if (lines.size > MAX_STACK_LINES) {
             appendLineUnlocked(
                 "ERROR",
                 category,

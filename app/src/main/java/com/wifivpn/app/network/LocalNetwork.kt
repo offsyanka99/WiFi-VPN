@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import com.wifivpn.app.profile.VpnProfile
+import com.wifivpn.app.vpn.openvpn.OvpnConfig
 import com.wireguard.config.Config
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -12,9 +14,9 @@ import java.net.InetAddress
 /**
  * Android 17 local network protection (apps targeting API 37+).
  *
- * WireGuard's UDP socket lives in this app's UID, so a peer endpoint on a "local network"
- * address is blocked with EPERM unless [Manifest.permission.ACCESS_LOCAL_NETWORK] is held.
- * The symptom is otherwise indistinguishable from a dead server (no handshake).
+ * WireGuard's and OpenVPN's UDP/TCP sockets live in this app's UID, so a server on a "local
+ * network" address is blocked with EPERM unless [Manifest.permission.ACCESS_LOCAL_NETWORK]
+ * is held. The symptom is otherwise indistinguishable from a dead server (no handshake).
  */
 object LocalNetwork {
 
@@ -40,6 +42,21 @@ object LocalNetwork {
     fun blocksConfig(context: Context, config: Config?): Boolean =
         config != null && isPermissionMissing(context) && hasLocalEndpoint(config)
 
+    /** Same check for an OpenVPN profile: its socket also lives in this app's UID. */
+    fun blocksOpenVpn(context: Context, config: OvpnConfig?): Boolean =
+        config != null && isPermissionMissing(context) &&
+            config.remotes.any { isLocalAddressLiteral(it.host) }
+
+    /**
+     * For any profile. Platform IKEv2 runs in the system, not in this app, so Android 17's
+     * local network protection does not apply to it.
+     */
+    fun blocksProfile(context: Context, profile: VpnProfile?): Boolean = when (profile) {
+        is VpnProfile.WireGuard -> blocksConfig(context, profile.config)
+        is VpnProfile.OpenVpn -> blocksOpenVpn(context, profile.config)
+        else -> false
+    }
+
     /**
      * Whether [host] is an IP literal in a range Android 17 classifies as local network.
      * Hostnames return false: resolving them here would mean DNS on the caller's thread.
@@ -49,9 +66,9 @@ object LocalNetwork {
         if (h.isEmpty()) return false
         ipv4Octets(h)?.let { return isLocalIpv4(it) }
         if (!h.contains(':')) return false
-        // IPv6 literal: InetAddress parses it without a DNS lookup.
-        val addr = runCatching { InetAddress.getByName(h) }.getOrNull() as? Inet6Address
-            ?: return false
+        // IPv6 literal, parsed without InetAddress.getByName (which falls back to DNS on Android).
+        val bytes = com.wifivpn.app.vpn.openvpn.OvpnNet.ipv6Bytes(h) ?: return false
+        val addr = InetAddress.getByAddress(bytes) as? Inet6Address ?: return false
         return addr.isLinkLocalAddress || addr.isMulticastAddress
     }
 

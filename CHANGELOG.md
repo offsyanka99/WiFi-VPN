@@ -4,6 +4,44 @@ All notable changes to WiFi VPN are recorded here. The app version is `versionNa
 
 ## [Unreleased]
 
+## [1.6.0] — 2027-01-01
+
+### Protocols
+
+- **OpenVPN and IKEv2/IPsec** join WireGuard. One active profile; the Wi‑Fi policy, retries, alerts, Always-on VPN and lockdown work the same for every protocol. Only one tunnel is ever up: switching protocol stops the old one first.
+- **Import or type in** every protocol. Import detects the format (WireGuard `.conf`, OpenVPN `.ovpn`, IKEv2 `key=value` text, strongSwan `.sswan`); the manual editor saves the same text the importer accepts, and a profile that does not parse is never saved. A file that is valid but lacks a secret (OpenVPN password, locked PKCS#12, `.sswan` EAP password) opens the editor with the missing field named.
+- **OpenVPN** — the app's own client (Kotlin, no GPL/AGPL code): UDP and TCP, TLS 1.2/1.3, tls-auth / tls-crypt / tls-crypt-v2, AES-GCM and ChaCha20-Poly1305 with cipher negotiation, `P_DATA_V2`, TLS keying-material export (Android 12+), server-initiated renegotiation, `auth-token`, `AUTH_PENDING`, pull filters, IPv6, `net_gateway` exclusions (Android 13+), inline CRLs and `peer-fingerprint`. Scripts and management hooks in a profile are never run and are dropped on import; settings the app cannot honour (static key, proxies, `fragment`, TAP, PKCS#11, OTP challenge, `tls-verify`, plugins, CBC ciphers) are refused with a clear message. Tested against OpenVPN 2.7 in CI.
+- **IKEv2/IPsec** — Android's own VPN (`VpnManager`, Android 11+): pre-shared key, EAP-MSCHAPv2 (CA optional; the system trust store is used without one) or RSA certificate. Errors from the platform (authentication, network) reach the retry logic; authentication failures are not retried. The screen says that Android's IKEv2 VPN cannot exclude apps and reports no byte counters.
+- **WireGuard** now runs wireguard-go on the app's own tunnel interface. A reconnect hands over to a new interface before the old one closes, so apps never fall back to the unprotected network.
+
+### Connection loss, power, reboot
+
+- **Reconnect** — an OpenVPN or IKEv2 session that dies is reported at once and reconnected without waiting for a health check. Retry attempts are not used up while the phone has no network; a network coming back ends a retry pause at once. After the last attempt a background recovery keeps trying (at once on a new network, otherwise after 1, 2, 5, 10, 15, then every 30 minutes). During retries the tunnel interface stays up, so traffic is held, not leaked.
+- **Network switch** — when the best network changes (Wi‑Fi ↔ mobile data), OpenVPN starts a new session on the new network at once instead of waiting for `ping-restart`.
+- **WireGuard idle tunnels** are no longer treated as dead: an old handshake only counts when packets were sent and nothing came back. This removes reconnect churn that woke the radio every few minutes.
+- **Battery** — transfer counters refresh every 2 s only while the screen is on (45 s otherwise) and widgets are not redrawn while the screen is off; location is passive except while the Wi‑Fi name is hidden; the hidden-name watch backs off to 60 s; IKEv2 uses Android's automatic NAT-T keepalive (Android 14+).
+- **Reboot** — when the app is the system's Always-on VPN, Android starting the VPN at boot also starts monitoring. A leftover IKEv2 session from a previous process is stopped before another protocol starts.
+
+### Fixes
+
+- The monitor could stay on "Waiting for peer handshake…" on a working tunnel when a Wi‑Fi update arrived during the connect. Fixed and covered by an on-device test.
+- The profile editor kept an imported profile's hidden settings across rotation.
+- An uninstalled excluded app no longer stops the tunnel from starting; the app itself is never excluded from its own tunnel.
+
+### Security
+
+- Diagnostic log: a config that fails to parse logs only the error type (the message could quote key material); stack traces keep messages only from this app's own exceptions (library messages can contain server names).
+- The profile editor blocks screenshots (`FLAG_SECURE`), secret fields opt out of keyboard learning, and import drafts stay in memory instead of Intent extras.
+- Certificate/key pairs are matched by a signature check (an EC key on the same curve no longer passes).
+- IP address parsing never falls back to a DNS lookup.
+- OpenVPN split tunnels route the VPN's DNS servers into the tunnel.
+
+### Build and tests
+
+- Kotlin Gradle plugin **2.5.0** on AGP 9.5.3 / Gradle 9.9.4, core-ktx **1.20.0**, activity **1.13.1**, AndroidX Test runner **1.7.0** (instrumented smoke tests).
+- ~200 JVM unit tests, `scripts/openvpn-interop/run.sh` (OpenVPN 2.7 in Docker, also in CI), and `scripts/device-smoke/run.sh` (all three engines and the monitor loop on an emulator, including a server outage and recovery).
+- `THIRD_PARTY_NOTICES.md` and an **About → Open-source licenses** screen.
+
 ## [1.5.1] — 2026-12-16
 
 - **SSID:** one poller looks up a hidden network name. The connectivity callback no longer schedules its own retries. The bounded wait before the VPN comes up, and the slower watch after that, still run, and they do not run together. An unknown name is still treated as untrusted once the wait ends.
